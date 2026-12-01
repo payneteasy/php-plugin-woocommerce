@@ -3,7 +3,7 @@
 	* Plugin Name: Payneteasy payment system
 	* Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
 	* Description: Allows you to use payment system Payneteasy with the WooCommerce.
-	* Version: 1.6.8
+	* Version: 1.6.9
 	* Author: Payneteasy
 	* Author URI: https://payneteasy.com/
 	* Text Domain: wc-payneteasy
@@ -398,8 +398,18 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			try {
 				$data = [ 'client_orderid' => $O->get_id(), 'orderid' => $this->paynet_id($O) ];
 
-				if (isset($amount))
-					$data += [ 'amount' => $amount, 'currency' => $O->get_currency() ];
+				// The amount of a capture: more than zero, not more than the order total, in cents
+				if (isset($amount)) {
+					$amount = round($amount, 2);
+
+					if ($amount < 0.01 || (int)round($amount * 100) > (int)round((float)$O->get_total() * 100)) {
+						$O->add_order_note(self::_T('Capture amount %s is not allowed: it must be more than zero and not more than the order total %s.', $amount, $O->get_total().' '.$O->get_currency()));
+
+						return false;
+					}
+
+					$data += [ 'amount' => number_format($amount, 2, '.', ''), 'currency' => $O->get_currency() ];
+				}
 
 				$this->Api->capture($data);
 
@@ -410,6 +420,13 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				for ($i = 0; $i < 4 && $Pr->is_processing(); $i++) {
 					sleep(1);
 					$Pr = $this->check_PaymentStatus($O);
+				}
+
+				if ('capture/approved' == "$Pr" && !$this->OrderStatus->is_captured_in_full($O, $Pr)) {
+					$O->add_order_note(self::_T('Captured amount %s does not match the order total %s.', trim($Pr->amount.' '.$Pr->currency), $O->get_total().' '.$O->get_currency()));
+					$O->update_status('on-hold');
+
+					return true;
 				}
 
 				if ('capture/approved' == "$Pr") {
@@ -779,6 +796,10 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		public function action(Payneteasy_PaymentStatus $Pr): string
 			{ return $this->status_map("$Pr") ?: 'unpaid'; }
 
+		// The gateway answer of a capture covers the whole order total
+		public function is_captured_in_full(object $O, Payneteasy_PaymentStatus $Pr): bool
+			{ return $this->is_paid_in_full($O, $Pr); }
+
 		private function is_paid_in_full(object $O, Payneteasy_PaymentStatus $Pr): bool {
 			return is_numeric($amount = trim((string)$Pr->amount))
 				&& strtoupper(trim((string)$Pr->currency)) === strtoupper($O->get_currency())
@@ -822,6 +843,16 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			// Never move an order back from processing/completed to paid.
 			if ('paid' == $action && $O->is_paid())
 				return $O->get_status();
+
+			// A capture pays the order only for the whole order total
+			if ('capture' === (string)$Pr->transaction_type && 'paid' == $action && !$this->is_paid_in_full($O, $Pr)) {
+				$O->add_order_note(self::_T('Captured amount %s does not match the order total %s.', trim($Pr->amount.' '.$Pr->currency), $O->get_total().' '.$O->get_currency()));
+
+				if ($O->get_status() != 'on-hold')
+					$O->update_status('on-hold');
+
+				return 'on-hold';
+			}
 
 			if ($is_payment && in_array($action, [ 'paid', 'authorized' ], true) && !$this->is_paid_in_full($O, $Pr)) {
 				$O->add_order_note(self::_T('Paid amount %s does not match the order total %s.', trim($Pr->amount.' '.$Pr->currency), $O->get_total().' '.$O->get_currency()));

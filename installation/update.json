@@ -7,7 +7,7 @@
 	"tested": "7.1.2",
 	"requires_php": "7.4",
 	"last_updated": "2026-12-02",
-	"sha256": "a37c948fe80ab2f08c625c1db1a2079ff0b7e604bb735b89170d8a0aee53cfbf",
+	"sha256": "006409b696998c19be128626ed657a160def2394fd76a21c12621a3abc3319a4",
 	"sections" : {
 		"description" : "Allows you to use online card payment system by Payneteasy with the WooCommerce."
 	}

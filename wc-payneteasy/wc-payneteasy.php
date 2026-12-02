@@ -3,7 +3,7 @@
 	* Plugin Name: Payneteasy payment system
 	* Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
 	* Description: Allows you to use payment system Payneteasy with the WooCommerce.
-	* Version: 1.6.9
+	* Version: 1.6.10
 	* Author: Payneteasy
 	* Author URI: https://payneteasy.com/
 	* Text Domain: wc-payneteasy
@@ -212,6 +212,10 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				if (!hash_equals(($O = $this->order($order_id))->get_order_key(), $key))
 					throw new \Exception(self::_T('Invalid order key.'));
+
+				// Only orders paid with this payment method
+				if ($O->get_payment_method() != $this->id)
+					throw new \Exception(self::_T('Payment method is not "Payneteasy Payment System".'));
 
 				$this->OrderStatus->set($O, $Pr = $this->check_PaymentStatus($O));
 
@@ -556,8 +560,18 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			return $response;
 		}
 
-		private function check_PaymentStatus(object $O, $paynet_id = null): Payneteasy_PaymentStatus
-			{ return new Payneteasy_PaymentStatus($this->Api->status([ 'client_orderid' => $O->get_id(), 'orderid' => $paynet_id ?: $this->paynet_id($O) ])); }
+		private function check_PaymentStatus(object $O, $paynet_id = null): Payneteasy_PaymentStatus {
+			$paynet_id = (string)($paynet_id ?: $this->paynet_id($O));
+			$response = $this->Api->status([ 'client_orderid' => $O->get_id(), 'orderid' => $paynet_id ]);
+
+			// The gateway answers for any transaction id: only an answer that names this
+			// order and this payment is used, otherwise the order is not changed
+			if (trim((string)($response['merchant-order-id'] ?? '')) !== (string)$O->get_id()
+					|| trim((string)($response['paynet-order-id'] ?? '')) !== $paynet_id)
+				throw new \Exception(self::_T('Gateway status does not match the order.'));
+
+			return new Payneteasy_PaymentStatus($response);
+		}
 
 		private function paynet_id(object $O): string
 			{ return (string)$O->get_transaction_id(); }
@@ -845,20 +859,21 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				return $O->get_status();
 
 			// A capture pays the order only for the whole order total
+			// The note is added once, when the order is put on hold: repeated callbacks add nothing
 			if ('capture' === (string)$Pr->transaction_type && 'paid' == $action && !$this->is_paid_in_full($O, $Pr)) {
-				$O->add_order_note(self::_T('Captured amount %s does not match the order total %s.', trim($Pr->amount.' '.$Pr->currency), $O->get_total().' '.$O->get_currency()));
-
-				if ($O->get_status() != 'on-hold')
+				if ($O->get_status() != 'on-hold') {
+					$O->add_order_note(self::_T('Captured amount %s does not match the order total %s.', trim($Pr->amount.' '.$Pr->currency), $O->get_total().' '.$O->get_currency()));
 					$O->update_status('on-hold');
+				}
 
 				return 'on-hold';
 			}
 
 			if ($is_payment && in_array($action, [ 'paid', 'authorized' ], true) && !$this->is_paid_in_full($O, $Pr)) {
-				$O->add_order_note(self::_T('Paid amount %s does not match the order total %s.', trim($Pr->amount.' '.$Pr->currency), $O->get_total().' '.$O->get_currency()));
-
-				if ($O->get_status() != 'on-hold')
+				if ($O->get_status() != 'on-hold') {
+					$O->add_order_note(self::_T('Paid amount %s does not match the order total %s.', trim($Pr->amount.' '.$Pr->currency), $O->get_total().' '.$O->get_currency()));
 					$O->update_status('on-hold');
+				}
 
 				return 'on-hold';
 			}

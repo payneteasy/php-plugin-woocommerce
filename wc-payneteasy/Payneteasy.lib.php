@@ -152,8 +152,14 @@ namespace Payneteasy {
 			return $k;
 		}
 
-		private function is_regex_check_failed(string $k, string $v, string $re): bool
-			{ return strstr($k, '_', true) == ($this->IS_LIVE ? 'LIVE' : 'SANDBOX') && !preg_match($re, $v); }
+		// A value of either mode is checked when it is set: the mode may be switched in the same save.
+		// An empty value fails only for the mode that is on.
+		private function is_regex_check_failed(string $k, string $v, string $re): bool {
+			if ($v === '')
+				return strstr($k, '_', true) == ($this->IS_LIVE ? 'LIVE' : 'SANDBOX');
+
+			return !preg_match($re, $v);
+		}
 
 		public function save(): bool {
 			if (!$this->changed)
@@ -247,11 +253,13 @@ namespace Payneteasy {
 			self::$Logger = $Logger;
 		}
 
+		// The debug mode (fake requests, updates from a test host) needs the constant
+		// WC_PAYNETEASY_DEBUG in wp-config.php besides the server variable
 		public static function is_debug_mode(): bool
-			{ return self::DEBUG_MODE || ($_SERVER['DEBUG_HOST'] ?? false); }
+			{ return self::DEBUG_MODE || (true === def_val('WC_PAYNETEASY_DEBUG') && !empty($_SERVER['DEBUG_HOST'])); }
 
 		public static function debug_host(): ?string
-			{ return $_SERVER['DEBUG_HOST'] ?? null; }
+			{ return self::is_debug_mode() && !empty($_SERVER['DEBUG_HOST']) ? (string)$_SERVER['DEBUG_HOST'] : null; }
 
 		/**
 		 * HTTPS only, with the certificate and host name checked, in every mode.
@@ -326,25 +334,29 @@ namespace Payneteasy {
 			$action = ($this->is_preauth ? 'preauth' : 'sale').($this->is_form ? '-form' : '');
 
 			return $this->execute($action,
-				$this->signed($data, $this->end_point.$data['client_orderid'].($data['amount'] * 100).$data['email'].$this->control_key, false));
+				$this->signed($data, $this->end_point.$data['client_orderid'].self::cents($data['amount']).$data['email'].$this->control_key, false));
 		}
 
 		public function void(array $data): array
 			{ return $this->execute('void', $this->signed($data)); }
 
 		public function return(array $data): array
-			{ return $this->execute('return', $this->signed($data, $this->login.$data['client_orderid'].$data['orderid'].($data['amount'] * 100).$data['currency'].$this->control_key)); }
+			{ return $this->execute('return', $this->signed($data, $this->login.$data['client_orderid'].$data['orderid'].self::cents($data['amount']).$data['currency'].$this->control_key)); }
 
 		public function capture(array $data): array {
 			return $this->execute('capture', $this->signed($data,
-				isset($data['amount']) ? $this->login.$data['client_orderid'].$data['orderid'].($data['amount'] * 100).$data['currency'].$this->control_key : null));
+				isset($data['amount']) ? $this->login.$data['client_orderid'].$data['orderid'].self::cents($data['amount']).$data['currency'].$this->control_key : null));
 		}
 
 		public function make_rebill(array $data): array {
 			return $this->execute('make-rebill-'.($this->is_preauth ? 'preauth' : 'sale'),
 				$this->signed($data += [ 'recurrent_scenario' => 'REGULAR', 'recurrent_initiator' => 'MERCHANT' ],
-					$this->login.$data['client_orderid'].$data['cardrefid'].($data['amount'] * 100).$data['currency'].$this->control_key));
+					$this->login.$data['client_orderid'].$data['cardrefid'].self::cents($data['amount']).$data['currency'].$this->control_key));
 		}
+
+		// An integer: a float product like 19.99 * 100 may print as 1998.9999999999998
+		private static function cents($amount): string
+			{ return (string)(int)round((float)$amount * 100); }
 
 		public function get_card_info(array $data): array
 			{ return $this->execute('get-card-info', $this->signed($data, $this->login.$data['cardrefid'].$this->control_key)); }
@@ -486,7 +498,7 @@ namespace Payneteasy {
 				throw new PneTransportException('Card processing response is empty', $data, [], [ 'REQUEST' => $url ]);
 
 			parse_str($response, $result);
-			array_walk($result, fn(&$v) => $v = rtrim($v));
+			array_walk($result, fn(&$v) => $v = is_string($v) ? rtrim($v) : '');
 
 			if ($this->debug_flags & self::DEBUG_TRACE_REQUESTS) {
 				trace([ 'RESULT' => $action ], ' -- ');
@@ -501,7 +513,9 @@ namespace Payneteasy {
 				'create-card-ref'     => 'create-card-ref-response',
 				'get-card-info'       => 'get-card-info-response' ];
 
-			if (in_array(($type = $result['type'] ?? ''), [ 'validation-error', 'error' ]) || ($result['status'] ?? '') == 'error')
+			// For a status request "error" is the final result of the payment, not an error of the request
+			if (in_array(($type = $result['type'] ?? ''), [ 'validation-error', 'error' ])
+					|| (($result['status'] ?? '') == 'error' && !('status' == $action && 'status-response' == $type)))
 				throw new PneException('Card processing returned error: "'.($result['error_message'] ?? $result['error-message'] ?? '').'"',
 					$data, $result, [ 'URL' => $url ],
 					(int)($result['error_code'] ?? $result['error-code'] ?? 0));

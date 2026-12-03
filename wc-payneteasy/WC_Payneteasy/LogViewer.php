@@ -206,8 +206,9 @@ class LogViewer { use \PneString;
 	private static function render_entry(array $entry): string {
 		$time = substr($entry['time'], 11, 8);
 
-		if ('[' == substr($entry['text'], 0, 1))
-			return self::render_struct($entry['level'], $time, json_decode($entry['text'], true));
+		// A line that starts with [ but is not a JSON list is shown as text
+		if ('[' == substr($entry['text'], 0, 1) && is_array($json = json_decode($entry['text'], true)) && $json)
+			return self::render_struct($entry['level'], $time, $json);
 		else
 			return self::render_plain($entry['level'], $time, $entry['text']);
 	}
@@ -219,9 +220,9 @@ class LogViewer { use \PneString;
 
 		$html = "<div data-level='".esc_attr($level)."'><details><summary><time>".esc_html($time)."</time>".esc_html((string)array_shift($json))."$link</summary>";
 
-		foreach ($json as $hash)
+		foreach (array_filter($json, 'is_array') as $hash)
 			$html .= '<table>'
-				.implode('', array_map(fn($k) => '<tr><th>'.esc_html($k).'</th><td>'.esc_html((string)$hash[$k]).'</td></tr>', array_keys($hash)))
+				.implode('', array_map(fn($k) => '<tr><th>'.esc_html($k).'</th><td>'.esc_html(is_scalar($hash[$k]) ? (string)$hash[$k] : '').'</td></tr>', array_keys($hash)))
 				.'</table>';
 
 		return $html.'</details></div>';

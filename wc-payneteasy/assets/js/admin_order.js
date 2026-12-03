@@ -47,7 +47,7 @@ jQuery($ => {
 
 	$statusColumn.append(`
 		<p class="form-field form-field-wide pne-action">
-			${payneteasy_ajax_var.paynet_order_id ? `<span class="order_number pne-transaction-id">ID ${payneteasy_ajax_var.paynet_order_id}</span>` : ''}
+			${payneteasy_ajax_var.paynet_order_id ? `<span class="order_number pne-transaction-id">ID ${String(payneteasy_ajax_var.paynet_order_id).replace(/[^0-9]/g, '')}</span>` : ''}
 			<button class="button custom-action" id="payneteasy-button-check-status">Check status</button>
 		</p>
 	`)

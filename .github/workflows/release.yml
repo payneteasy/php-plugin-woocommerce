@@ -19,11 +19,14 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
           # The release may be published by hand together with the archive
           # whose sha256 is in installation/update.json: do not replace it
-          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
-            echo "Release ${{ github.ref_name }} already exists, skipping"
+          # The tag name is passed through the environment, never pasted into the script
+          case "$TAG" in v[0-9]*) ;; *) echo "Unexpected tag name"; exit 1 ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, skipping"
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
@@ -40,8 +43,9 @@ jobs:
         if: steps.check.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          gh release create "${{ github.ref_name }}" \
-            "${{ env.dir_name }}.zip" \
-            --title "Release ${{ github.ref_name }}" \
+          gh release create "$TAG" \
+            "${dir_name}.zip" \
+            --title "Release $TAG" \
             --generate-notes

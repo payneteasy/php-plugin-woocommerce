@@ -3,7 +3,7 @@
 	* Plugin Name: Payneteasy payment system
 	* Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
 	* Description: Allows you to use payment system Payneteasy with the WooCommerce.
-	* Version: 1.6.11
+	* Version: 1.6.12
 	* Author: Payneteasy
 	* Author URI: https://payneteasy.com/
 	* Text Domain: wc-payneteasy
@@ -70,6 +70,10 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		private string $notify_url;
 
 		private const DO_RECHECK_STATUS = 'do_recheck_status';
+		private const UNKNOWN_SECONDS = 1800; # how long a card sale without an answer blocks a new sale
+		private const TEXT_NOT_STARTED = 'The payment could not be started. Please try again later or choose another payment method.';
+		private const TEXT_UNKNOWN = 'The result of the payment is not known yet. Please do not pay again: the store will check the payment and contact you.';
+		private const TEXT_TRY_LATER = 'The payment status could not be checked now. Please try again in a minute.';
 		private const LOCK_TIMEOUT = 40; # seconds, longer than one gateway request
 
 		function __construct() {
@@ -192,7 +196,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 					case 'capture':
 						if ($this->process_capture($O, isset($_POST['amount']) ? (float)$_POST['amount'] : null))
-							self::admin_notice('paid' == $O->get_status() ? 'Capture completed.' : 'Capture sent, see the order notes for its result.');
+							self::admin_notice('paid' == $this->order($O->get_id())->get_status() ? 'Capture completed.' : 'Capture sent, see the order notes for its result.');
 						else
 							throw new \Exception('Capture failed.');
 
@@ -238,12 +242,15 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				exit;
 			}
-			catch (\Exception $e) {
+			catch (\Throwable $e) {
 				if ($e instanceof PneException && isset($O))
 					$this->order_exception_note($O, $e);
+				elseif (!($e instanceof \Exception))
+					PneApi::log_error('return: '.get_class($e).': '.$e->getMessage());
 
 				// A bad request (wrong key, unknown order) is not a server error
-				wp_die($e->getMessage(), '', [ 'response' => $e instanceof PneException ? 500 : ($e instanceof WC_Payneteasy_LockException ? 503 : 400) ]);
+				wp_die(esc_html($e instanceof \Exception ? $this->customer_text($e, self::TEXT_TRY_LATER) : self::_T(self::TEXT_TRY_LATER)), '',
+					[ 'response' => !($e instanceof \Exception) || $e instanceof PneException || $e instanceof WC_Payneteasy_LockException ? 200 : 400 ]);
 			}
 		}
 
@@ -265,11 +272,19 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					throw new \Exception(self::_T('Payment method is not "Payneteasy Payment System".'));
 
 				$current_id = $this->paynet_id($O);
+				$unknown = (int)$O->get_meta('_payneteasy_unknown_until') > 0;
 
 				// A notification about another payment of the order is checked even when the
 				// order already has the status it reports (e.g. one more approved payment of a paid order)
-				if (!$this->OrderStatus->is($O, "$type/$status") || ($current_id !== '' && $current_id !== (string)$paynet_id)) {
+				if (!$this->OrderStatus->is($O, "$type/$status") || ($current_id !== '' && $current_id !== (string)$paynet_id) || $unknown) {
 					$Pr = $this->check_PaymentStatus($O, $paynet_id);
+
+					// The gateway has confirmed a result of a payment of this order: the wait for
+					// the answer of the card sale is over
+					if ($unknown && !$Pr->is_processing() && $current_id !== (string)$paynet_id) {
+						$O->delete_meta_data('_payneteasy_unknown_until');
+						$O->save();
+					}
 
 					// Another payment attempt of this order: it may only complete the payment.
 					if ($current_id !== '' && $current_id !== (string)$paynet_id
@@ -288,6 +303,8 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 					if ($current_id !== (string)$paynet_id) {
 						$O->set_transaction_id($paynet_id);
+						// The result of a card sale that got no answer has come
+						$O->delete_meta_data('_payneteasy_unknown_until');
 						$O->save();
 					}
 
@@ -298,9 +315,9 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				exit('ok');
 			}
-			catch (\Exception $e) {
-				if ($e instanceof PneTransportException)
-					status_header(500);
+			catch (\Throwable $e) {
+				if ($e instanceof PneTransportException || !($e instanceof \Exception))
+					status_header(500); # the gateway repeats the notification
 				elseif ($e instanceof WC_Payneteasy_LockException)
 					status_header(503); # the gateway repeats the notification
 				elseif ($e instanceof PneException) {
@@ -313,7 +330,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				PneApi::log_error("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id &rarr; ".preg_replace('/[\r\n]+/', ' ', $e->getMessage()));
 
-				die(esc_html($e->getMessage()));
+				die(esc_html($e instanceof \Exception ? $this->customer_text($e, 'error') : 'error'));
 			}
 		}
 
@@ -322,9 +339,9 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					|| $status_from != 'authorized' || !in_array($status_to, [ is_admin() ? 'paid' : '', 'processing', 'completed' ]))
 				return;
 
-			// The status chosen by the merchant (processing, completed) is kept; a capture
-			// to "paid" completes the payment as before
-			$this->process_capture($order, null, in_array($status_to, [ 'processing', 'completed' ], true) ? $status_to : '');
+			// The status chosen by the merchant is kept when the capture is made; an order
+			// whose capture is not made or not known is held for a check
+			$this->process_capture($order, null, $status_to);
 		}
 
 		public function hook_email_payment_details($order, $sent_to_admin, $plain_text, $email): void {
@@ -369,7 +386,10 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		}
 
 		public function validate_text_field($k, $v) {
-			if ($error = $this->Cfg->value_error($k, $v)) {
+			// The mode of this save, not the one loaded before it
+			$live = isset($_POST[$this->get_field_key('IS_LIVE')]);
+
+			if ($error = $this->Cfg->value_error($k, (string)$v, $live)) {
 				WC_Admin_Settings::add_error($error);
 				return $this->settings[$k];
 			}
@@ -387,15 +407,57 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				$this->lock_order($order_id);
 				$O = $this->order($order_id);
 
+				// A card sale of this order got no answer a short time ago: it may have been
+				// made, so no new sale is sent until its result comes or the wait is over
+				if (($until = (int)$O->get_meta('_payneteasy_unknown_until')) > 0) {
+					if (time() < $until)
+						return $this->payment_failure(self::TEXT_UNKNOWN);
+
+					$O->delete_meta_data('_payneteasy_unknown_until');
+					$O->add_order_note(self::_T('The result of the earlier card payment attempt was not received. Check the PaynetEasy account before this order is paid again.'));
+					$O->save();
+				}
+
 				if ($this->paynet_id($O) !== '' && !in_array($O->get_status(), [ 'pending', 'failed' ], true))
 					return [ 'result' => 'success', 'redirect' => $this->return_url($O) ];
 
+				// The order has a payment attempt: a new sale starts only when that attempt has failed
 				if ($this->paynet_id($O) !== '') {
+					$Pr = null;
+
 					try {
-						if ($this->check_PaymentStatus($O)->is_processing())
-							return [ 'result' => 'success', 'redirect' => $this->return_url($O) ];
+						$Pr = $this->check_PaymentStatus($O);
 					}
-					catch (\Exception $e) {} # no usable answer: a new sale
+					catch (PneTransportException $e) {
+						// The gateway did not answer: nothing is known about the attempt now,
+						// no second sale is sent and the order is not changed
+						$this->order_exception_note($O, $e);
+
+						return $this->payment_failure(self::TEXT_TRY_LATER);
+					}
+					catch (\Exception $e) {
+						// The gateway answered that it has no such payment of this order: a new sale
+						if ($e instanceof PneException)
+							$this->order_exception_note($O, $e);
+					}
+
+					if ($Pr && in_array($this->OrderStatus->action($Pr), [ 'paid', 'authorized' ], true)) {
+						$this->OrderStatus->set($O, $Pr);
+
+						return [ 'result' => 'success', 'redirect' => $this->return_url($O) ];
+					}
+
+					if ($Pr && $Pr->is_processing()) {
+						// The payment form of the attempt is opened again for the same amount
+						$form = (array)($O->get_meta('_payneteasy_form') ?: []);
+
+						if (!$this->Cfg->IS_FORM)
+							return [ 'result' => 'success', 'redirect' => $this->return_url($O) ];
+
+						if (($form['id'] ?? '') === $this->paynet_id($O) && ($form['amount'] ?? '') === (string)$O->get_total()
+								&& ($form['currency'] ?? '') === $O->get_currency() && 0 === strpos((string)($form['url'] ?? ''), 'https://'))
+							return [ 'result' => 'success', 'redirect' => $form['url'] ];
+					}
 				}
 
 				$sale = $this->make_sale($O);
@@ -405,24 +467,58 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				return [ 'result' => 'success', 'redirect' => $sale['redirect-url'] ?? $this->return_url($O) ];
 			}
-			catch (\Exception $e) {
+			catch (WC_Payneteasy_LockException $e) {
+				// Another request works with the order: nothing is changed here
+				return $this->payment_failure(self::TEXT_TRY_LATER);
+			}
+			catch (\Throwable $e) {
+				if (!isset($O) || !($O instanceof \WC_Order)) {
+					wc_add_notice(esc_html($e instanceof \Exception ? $this->customer_text($e, self::TEXT_NOT_STARTED) : self::_T(self::TEXT_NOT_STARTED)), 'error');
+					return [ 'result' => 'failure' ];
+				}
+
 				if ($e instanceof PneException)
 					$this->order_exception_note($O, $e);
+				elseif (!($e instanceof \Exception))
+					PneApi::log_error('process_payment: '.get_class($e).': '.$e->getMessage());
 
-				if (isset($O))
-					$O->update_status('failed', $e->getMessage());
+				// The card sale was sent and got no answer: the card may have been charged
+				if ($e instanceof PneTransportException && $e->request_left && !$this->Cfg->IS_FORM) {
+					$O->update_meta_data('_payneteasy_unknown_until', time() + self::UNKNOWN_SECONDS);
+					$O->add_order_note(self::_T('No answer from the gateway to the card payment request: the payment may have been made. Check it in the PaynetEasy account.'));
+					$O->save();
 
-				wc_add_notice($e->getMessage(), 'error');
-				return [ 'result' => 'failure' ];
+					return $this->payment_failure(self::TEXT_UNKNOWN);
+				}
+
+				// The order is read again: only an order that waits for its payment becomes failed
+				try {
+					$O = $this->order($O->get_id());
+					if ($this->OrderStatus->is_awaiting($O))
+						$O->update_status('failed', $e->getMessage());
+				}
+				catch (\Throwable $ignored) {}
+
+				return $this->payment_failure($e instanceof \Exception ? $this->customer_text($e, self::TEXT_NOT_STARTED) : self::_T(self::TEXT_NOT_STARTED));
 			}
+		}
+
+		private function payment_failure(string $text): array {
+			wc_add_notice(esc_html(self::_T($text)), 'error');
+
+			return [ 'result' => 'failure' ];
 		}
 
 		public function process_refund($order_id, $amount = null, $reason = '') {
 			try {
 				$O = $this->order($order_id);
 
-				// One refund of the order at a time
+				// One refund of the order at a time; the order is read again under the lock
 				$this->lock_order($order_id);
+				$O = $this->order($order_id);
+
+				// The refund being made goes through the gateway (WooCommerce removes it if this fails)
+				$this->OrderStatus->mark_gateway_refund($O);
 
 				$response = $this->Api->return([
 					'amount' => $amount ?? $O->get_total(),
@@ -458,19 +554,42 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				return true;
 			}
-			catch (\Exception $e) {
-				if ($e instanceof PneException && 'refunded' == $this->order_exception_note($O, $e, self::DO_RECHECK_STATUS))
-					return true;
+			catch (\Throwable $e) {
+				if (!isset($O) || !($O instanceof \WC_Order))
+					return new \WP_Error('payneteasy_refund', $e instanceof \Exception ? $e->getMessage() : self::_T('The refund could not be sent.'));
 
-				return new \WP_Error('payneteasy_refund', $e->getMessage());
+				if ($e instanceof PneException)
+					$this->order_exception_note($O, $e);
+
+				// The request was sent and got no answer: the gateway may have made the refund.
+				// Its status is asked again: done, or not known.
+				if ($e instanceof PneTransportException && $e->request_left) {
+					for ($i = 0; $i < 5; $i++) {
+						try {
+							$Pr = $this->check_PaymentStatus($O);
+
+							if ('reversal/approved' == "$Pr" && $this->OrderStatus->is_refund_total($O, $Pr))
+								return true;
+						}
+						catch (\Exception $ignored) {}
+
+						sleep(1);
+					}
+
+					$O->add_order_note(self::_T('The result of the refund of %s is not known: the gateway did not answer. Check the PaynetEasy account before refunding again.', ($amount ?? $O->get_total()).' '.$O->get_currency()));
+
+					return new \WP_Error('payneteasy_refund', self::_T('The result of the refund is not known: the gateway did not answer. Check the PaynetEasy account before refunding again.'));
+				}
+
+				return new \WP_Error('payneteasy_refund', $e instanceof \Exception ? $e->getMessage() : self::_T('The refund could not be sent.'));
 			}
 		}
 
 		private function process_capture(object $O, ?float $amount = null, string $keep_status = ''): bool {
 			try {
-				// One capture of the order at a time (the hook of a status change has no lock yet)
-				if ($keep_status !== '')
-					$this->lock_order($O->get_id());
+				// One capture of the order at a time; the order is read again under the lock
+				$this->lock_order($O->get_id());
+				$O = $this->order($O->get_id());
 
 				$data = [ 'client_orderid' => $O->get_id(), 'orderid' => $this->paynet_id($O) ];
 
@@ -508,7 +627,9 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				if ('capture/approved' == "$Pr" && $keep_status !== '') {
 					// The merchant moved the order on: the status is kept, the payment is recorded
 					$O->add_order_note(self::_T('Payment captured successfully.'));
-					if (!$O->get_date_paid()) {
+					if ('paid' === $keep_status)
+						$O->payment_complete();
+					elseif (!$O->get_date_paid()) {
 						$O->set_date_paid(time());
 						$O->save();
 					}
@@ -535,25 +656,63 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					return false;
 				}
 
-				// No result yet: the gateway notification completes the order
-				$O->add_order_note(self::_T('Capture sent to the gateway, its result is not known yet.'));
+				// No result yet: the gateway notification completes the order. An order the
+				// merchant has moved on is held until the capture is known to be made.
+				if ($keep_status !== '')
+					$O->update_status('on-hold', self::_T('Capture sent to the gateway, its result is not known yet.'));
+				else
+					$O->add_order_note(self::_T('Capture sent to the gateway, its result is not known yet.'));
 
 				return true;
 			}
 			catch (\Exception $e) {
+				if ($keep_status === '')
+					return $e instanceof PneException && 'paid' == $this->order_exception_note($O, $e, self::DO_RECHECK_STATUS);
+
+				// The order was moved on by the merchant: what the gateway says now decides
 				if ($e instanceof PneException)
-					return 'paid' == $this->order_exception_note($O, $e, self::DO_RECHECK_STATUS);
+					$this->order_exception_note($O, $e);
+
+				try {
+					$Pr = $e instanceof WC_Payneteasy_LockException ? null : $this->check_PaymentStatus($O);
+				}
+				catch (\Exception $ignored) {
+					$Pr = null;
+				}
+
+				if ($Pr && 'capture/approved' == "$Pr" && $this->OrderStatus->is_captured_in_full($O, $Pr)) {
+					$O->add_order_note(self::_T('Payment captured successfully.'));
+					if ('paid' === $keep_status)
+						$O->payment_complete();
+					elseif (!$O->get_date_paid()) {
+						$O->set_date_paid(time());
+						$O->save();
+					}
+
+					return true;
+				}
+
+				// Not captured, or not known: the order is held for a check
+				if (in_array($O->get_status(), [ 'processing', 'completed', 'paid' ], true))
+					$O->update_status('on-hold', self::_T($Pr && !$Pr->is_processing() && 'capture' == $Pr->transaction_type
+						? 'The capture was not made, check the payment.'
+						: 'The result of the capture is not known, check the payment.'));
 
 				return false;
 			}
 		}
 
+		// The text shown outside the admin area. The details of a gateway or network error
+		// (gateway answer, host names) go to the log and the order notes only.
+		private function customer_text(\Exception $e, string $neutral): string
+			{ return $e instanceof PneException ? self::_T($neutral) : $e->getMessage(); }
+
 		private function order($order_id=null): object {
 			if (empty($order_id))
 				throw new \Exception(self::_T('Order ID is empty.'));
 
-			if (!preg_match('/^\d+$/', $order_id = (string)$order_id))
-				throw new \Exception(self::_T('Order ID is invalid: %s', esc_html($order_id)));
+			if (!ctype_digit($order_id = (string)$order_id))
+				throw new \Exception(self::_T('Order ID is invalid: %s', $order_id));
 
 			if ($O = wc_get_order($order_id))
 				return $O;
@@ -565,16 +724,36 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		private function lock_order($order_id): void {
 			global $wpdb;
 
-			if (!preg_match('/^\d+$/', $order_id = (string)$order_id))
+			if (!ctype_digit($order_id = (string)$order_id))
 				return; # order() reports the invalid id
 
-			$name = 'pne_'.md5(DB_NAME.$wpdb->prefix.$order_id); # lock names are server-wide
+			$name = 'pne_'.md5(DB_NAME.$wpdb->prefix.(int)$order_id); # lock names are server-wide
 
 			if ('1' !== (string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $name, self::LOCK_TIMEOUT)))
 				throw new WC_Payneteasy_LockException(self::_T('Order #%d is being processed, try again later.', $order_id));
 
+			// Another request may have changed the order while this one waited: the copies of
+			// the order kept in this process are dropped, the next read comes from the database
+			self::forget_order((int)$order_id);
+
 			// The handlers end with exit/wp_die: release the lock on shutdown
 			register_shutdown_function(fn() => $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name)));
+		}
+
+		private static function forget_order(int $order_id): void {
+			try {
+				clean_post_cache($order_id);
+				wp_cache_delete($order_id, 'post_meta');
+				wp_cache_delete('order-items-'.$order_id, 'orders');
+
+				if (class_exists('WC_Cache_Helper'))
+					wp_cache_delete(\WC_Cache_Helper::get_cache_prefix('orders').'refunds'.$order_id, 'orders');
+
+				// The order cache of the custom order tables, when the shop has turned it on
+				if (function_exists('wc_get_container') && class_exists('\Automattic\WooCommerce\Caches\OrderCache'))
+					wc_get_container()->get(\Automattic\WooCommerce\Caches\OrderCache::class)->remove($order_id);
+			}
+			catch (\Throwable $ignored) {}
 		}
 
 		private function init_config(): PneConfig {
@@ -643,6 +822,9 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				'server_callback_url' => home_url('?wc-api=wc_payneteasy_webhook') ]);
 
 			$O->set_transaction_id($response['paynet-order-id']);
+			// The form of the attempt, with the amount it was created for
+			$O->update_meta_data('_payneteasy_form', isset($response['redirect-url']) ? [ 'id' => (string)$response['paynet-order-id'],
+				'url' => (string)$response['redirect-url'], 'amount' => (string)$total, 'currency' => $O->get_currency() ] : []);
 			$O->save();
 
 			return $response;
@@ -978,8 +1160,8 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					// total-reversal-amount is the total the gateway has refunded: the declined
 					// refund is the local amount above it. Without the total nothing is removed.
 					if (is_numeric($total = trim((string)$Pr->total_reversal_amount))
-							&& ($declined = round((float)$O->get_total_refunded() - (float)$total, 2)) > 0) {
-						foreach ($O->get_refunds() as $Refund) # newest first
+							&& ($declined = round($this->gateway_refunded($O) - (float)$total, 2)) > 0) {
+						foreach ($this->gateway_refunds($O) as $Refund) # newest first
 							if (round((float)$Refund->get_amount(), 2) == $declined) {
 								$O->add_order_note(self::_T('Gateway declined the reversal, local refund of %s removed.', $Refund->get_amount()));
 								$Refund->delete(true);
@@ -995,11 +1177,17 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 					return $O->get_status();
 
+				case '!capture_rejected':
+					// A declined capture of an order the merchant has already moved on: held for a check
+					if (in_array($O->get_status(), [ 'processing', 'completed', 'paid' ], true) && !$O->get_date_paid())
+						$O->update_status('on-hold', self::_T('Gateway declined the capture: %s', "$Pr"));
+
+					return $O->get_status();
+
 				case '!refund_pending':
 				case '!cancel_rejected':
 				case '!void_rejected':
 				case '!chargeback_rejected':
-				case '!capture_rejected':
 					return $O->get_status();
 
 				case '!on-hold':
@@ -1020,10 +1208,12 @@ function hook_init_wc_paynet_payment_gateway(): void {
 						return $O->get_status();
 					}
 
-					$delta = round((float)$total - $O->get_total_refunded(), 2);
+					$delta = min(round((float)$total - $this->gateway_refunded($O), 2), round((float)$O->get_total() - (float)$O->get_total_refunded(), 2));
 
-					if ($delta > 0)
-						wc_create_refund([ 'order_id' => $O->get_id(), 'amount' => $delta, 'reason' => self::_T('Reversal reported by gateway.') ]);
+					if ($delta > 0 && !is_wp_error($Refund = wc_create_refund([ 'order_id' => $O->get_id(), 'amount' => $delta, 'reason' => self::_T('Reversal reported by gateway.') ]))) {
+						$Refund->update_meta_data('_payneteasy_gateway', '1');
+						$Refund->save();
+					}
 
 					if ($O->get_total_refunded() < $O->get_total())
 						$action = 'partially_refunded';
@@ -1050,14 +1240,68 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					? $this->{'extra_actions_for_'.$action}($O, $fn_upd, [ 'details' => $Pr->payment_details() ])
 					: $fn_upd();
 			}
-			elseif ($at_least ?? false)
+			elseif (($at_least ?? false) && (string)$O->get_meta('_payneteasy_refund_noted') !== ($noted = (string)$O->get_total_refunded())) {
+				// One note per refunded amount: repeated status checks add nothing
 				$O->add_order_note(self::_T($text));
+				$O->update_meta_data('_payneteasy_refund_noted', $noted);
+				$O->save();
+			}
 
 			return $set;
 		}
 
+		// Refunds of the order made through the gateway, newest first. Orders refunded by
+		// earlier versions have no marks: all their refunds count.
+		private function gateway_refunds(object $O): array {
+			$this->mark_earlier_refunds($O);
+
+			return array_values(array_filter($O->get_refunds(), fn($R) => '1' === (string)$R->get_meta('_payneteasy_gateway')));
+		}
+
+		// Once per order: the refunds it has now were made by earlier versions, which sent
+		// every refund through the gateway. Refunds without the mark made later are manual.
+		private function mark_earlier_refunds(object $O): void {
+			if ('1' === (string)$O->get_meta('_payneteasy_refund_marks'))
+				return;
+
+			foreach ($O->get_refunds() as $Refund)
+				if ('1' !== (string)$Refund->get_meta('_payneteasy_gateway')) {
+					$Refund->update_meta_data('_payneteasy_gateway', '1');
+					$Refund->save();
+				}
+
+			$O->update_meta_data('_payneteasy_refund_marks', '1');
+			$O->save();
+		}
+
+		private function gateway_refunded(object $O): float
+			{ return round(array_sum(array_map(fn($R) => (float)$R->get_amount(), $this->gateway_refunds($O))), 2); }
+
+		// The refund being made (the newest one of the order) goes through the gateway
+		public function mark_gateway_refund(object $O): bool {
+			$this->mark_earlier_refunds($O);
+
+			// The newest refund is the one with the highest id (the list is ordered by date)
+			$Refund = array_reduce($O->get_refunds(), fn($newest, $R) => !$newest || $R->get_id() > $newest->get_id() ? $R : $newest);
+
+			if ($Refund) {
+				$Refund->update_meta_data('_payneteasy_gateway', '1');
+				$Refund->save();
+			}
+
+			return true;
+		}
+
+		// The gateway refund total covers the refunds of the order made through the gateway
+		public function is_refund_total(object $O, Payneteasy_PaymentStatus $Pr): bool {
+			return is_numeric($total = trim((string)$Pr->total_reversal_amount))
+				&& (int)round((float)$total * 100) === (int)round($this->gateway_refunded($O) * 100);
+		}
+
 		private function extra_actions_for_authorized(object $O, callable $fn_upd, array $extra): void {
 			$O->update_meta_data('_payneteasy_payment_details', $extra['details']);
+			// A new payment has no refunds yet: later refunds without the mark are manual
+			$O->update_meta_data('_payneteasy_refund_marks', '1');
 			$fn_upd();
 		}
 

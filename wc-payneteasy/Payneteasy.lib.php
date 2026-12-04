@@ -60,7 +60,11 @@ namespace Payneteasy {
 		}
 	}
 
-	class PneTransportException extends PneException {}
+	class PneTransportException extends PneException {
+		// True when the request was sent and no usable answer came back: the gateway may have processed it.
+		// False when it could not leave (name not found, no connection, TLS failure) or the gateway refused it.
+		public bool $request_left = true;
+	}
 
 	class PneConfigException extends \Exception {
 		public function __construct(string $message, bool $verbose) {
@@ -154,9 +158,9 @@ namespace Payneteasy {
 
 		// A value of either mode is checked when it is set: the mode may be switched in the same save.
 		// An empty value fails only for the mode that is on.
-		private function is_regex_check_failed(string $k, string $v, string $re): bool {
+		private function is_regex_check_failed(string $k, string $v, string $re, ?bool $live = null): bool {
 			if ($v === '')
-				return strstr($k, '_', true) == ($this->IS_LIVE ? 'LIVE' : 'SANDBOX');
+				return strstr($k, '_', true) == (($live ?? $this->IS_LIVE) ? 'LIVE' : 'SANDBOX');
 
 			return !preg_match($re, $v);
 		}
@@ -199,9 +203,10 @@ namespace Payneteasy {
 			return $errors;
 		}
 
-		public function value_error($k, $v): string {
+		// $live: the mode that is being saved, when it may differ from the loaded one
+		public function value_error($k, $v, ?bool $live = null): string {
 			if (isset($this->cfg[$k]) && null != ($re = ($this->cfg[$k][1] ?? null)))
-				if ($this->is_regex_check_failed($k, $v, $re))
+				if ($this->is_regex_check_failed($k, $v, $re, $live))
 					return $this->cfg[$k][2].' has invalid format';
 
 			return '';
@@ -485,17 +490,32 @@ namespace Payneteasy {
 
 			$response = curl_exec($Curl);
 
-			if ($err = curl_error($Curl))
+			$left = true;
+
+			if ($err = curl_error($Curl)) {
 				$errmsg = "Card processing error, CURL error: '$err'";
-			elseif (($err = curl_getinfo($Curl, CURLINFO_HTTP_CODE)) != 200)
+				// The request has left only when the connection (with TLS) was ready before the failure
+				$left = !in_array(curl_errno($Curl), [ CURLE_COULDNT_RESOLVE_PROXY, CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_CONNECT,
+						CURLE_SSL_CONNECT_ERROR, CURLE_SSL_CERTPROBLEM, CURLE_SSL_CIPHER, 60, CURLE_SSL_CACERT_BADFILE, CURLE_URL_MALFORMAT, CURLE_UNSUPPORTED_PROTOCOL ], true)
+					&& (float)curl_getinfo($Curl, CURLINFO_PRETRANSFER_TIME) > 0;
+			}
+			elseif (($err = curl_getinfo($Curl, CURLINFO_HTTP_CODE)) != 200) {
 				$errmsg = "Card processing error, HTTP code: '$err'";
+				// A server error says nothing about the request; any other code is a refusal
+				$left = $err >= 500;
+			}
 
 			curl_close($Curl);
 
-			if (!empty($errmsg))
-				throw new PneTransportException($errmsg, $data, [], [ 'REQUEST' => $url ]);
-			elseif (empty($response))
-				throw new PneTransportException('Card processing response is empty', $data, [], [ 'REQUEST' => $url ]);
+			if (empty($errmsg) && empty($response))
+				$errmsg = 'Card processing response is empty';
+
+			if (!empty($errmsg)) {
+				$E = new PneTransportException($errmsg, $data, [], [ 'REQUEST' => $url ]);
+				$E->request_left = $left;
+
+				throw $E;
+			}
 
 			parse_str($response, $result);
 			array_walk($result, fn(&$v) => $v = is_string($v) ? rtrim($v) : '');
@@ -519,6 +539,14 @@ namespace Payneteasy {
 				throw new PneException('Card processing returned error: "'.($result['error_message'] ?? $result['error-message'] ?? '').'"',
 					$data, $result, [ 'URL' => $url ],
 					(int)($result['error_code'] ?? $result['error-code'] ?? 0));
+
+			// An answer without a type can not be read: nothing is known about the request
+			if ('' === $type) {
+				$E = new PneTransportException('Card processing response can not be read', $data, [], [ 'REQUEST' => $url ]);
+				$E->request_left = true;
+
+				throw $E;
+			}
 
 			if ($type !== ($action_type = self::array_pick($success_types, $action)))
 				throw new PneException("Card processing returned unexpected response type: '$type', expected '$action_type'", $data, $result, [ 'URL' => $url ]);

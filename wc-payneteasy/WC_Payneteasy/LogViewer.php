@@ -131,9 +131,31 @@ class LogViewer { use \PneString;
 	private static function read_entries(string $date): array {
 		foreach (scandir(WC_LOG_DIR) ?: [] as $f)
 			if (preg_match(self::log_file_pattern(preg_quote($date, '/')), $f))
-				return array_reverse(self::parse_entries(@file_get_contents(WC_LOG_DIR.$f) ?: ''));
+				return array_reverse(self::parse_entries(self::read_tail(WC_LOG_DIR.$f)));
 
 		return [];
+	}
+
+	// The last part of a large day file: the viewer does not read many megabytes on every request
+	private static bool $tail_cut = false;
+
+	private static function read_tail(string $path, int $max = 2 * 1024 * 1024): string {
+		self::$tail_cut = false;
+
+		if (!($h = @fopen($path, 'rb')))
+			return '';
+
+		$size = (int)filesize($path);
+		if ($size > $max) {
+			self::$tail_cut = true;
+			fseek($h, $size - $max);
+			fgets($h); # the cut line is dropped
+		}
+
+		$text = (string)stream_get_contents($h);
+		fclose($h);
+
+		return $text;
 	}
 
 	private static function count_by_type(array $entries): array {
@@ -156,6 +178,10 @@ class LogViewer { use \PneString;
 		$html = '';
 		foreach (array_slice($entries, ($page - 1) * $per_page, $per_page) as $entry)
 			$html .= self::render_entry($entry);
+
+		// A large day file is shown from its end: the viewer says so (the counts are for the shown part)
+		if (self::$tail_cut && 1 === $page)
+			$html = '<p><em>'.esc_html(self::_T('Only the last 2 MB of the day file are shown; the counts are for this part.')).'</em></p>'.$html;
 
 		return [ $html ?: '<p>'.self::_T('No log entries yet.').'</p>', self::count_by_type($entries), count($entries) ];
 	}

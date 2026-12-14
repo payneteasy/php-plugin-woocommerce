@@ -41,7 +41,7 @@ namespace Payneteasy {
 		public function __construct(string $message, $a1=null, $a2=null, $hdr=null, int $code=0) {
 			parent::__construct($message, $code, null);
 
-			error_log("{$this->message} in {$this->file}:{$this->line}");
+			error_log(preg_replace('/[\r\n]+/', ' ', "{$this->message} in {$this->file}:{$this->line}")); # one line: the text may come from the gateway
 
 			$json = [$this->message];
 
@@ -71,7 +71,7 @@ namespace Payneteasy {
 			parent::__construct($message, 0, null);
 
 			if ($verbose)
-				error_log("{$this->message} in {$this->file}:{$this->line}");
+				error_log(preg_replace('/[\r\n]+/', ' ', "{$this->message} in {$this->file}:{$this->line}")); # one line: the text may come from the gateway
 		}
 	}
 
@@ -209,6 +209,12 @@ namespace Payneteasy {
 				if ($this->is_regex_check_failed($k, $v, $re, $live))
 					return $this->cfg[$k][2].' has invalid format';
 
+			// The address of the gateway is a host name: an IP address in any notation (a host
+			// of the local network) is refused
+			if (in_array($k, [ 'SANDBOX_URL', 'LIVE_URL' ], true) && '' !== $v
+					&& !preg_match('/\.[a-z][a-z0-9-]*$/i', (string)parse_url($v, PHP_URL_HOST))) # the last label of a host name starts with a letter
+				return $this->cfg[$k][2].' has invalid format';
+
 			return '';
 		}
 	}
@@ -281,11 +287,15 @@ namespace Payneteasy {
 				curl_setopt($Curl, CURLOPT_CAINFO, $ca);
 		}
 
+		// A text goes to the log as one line (it may contain a value from a request or the gateway)
+		private static function one_line($arg)
+			{ return is_string($arg) ? preg_replace('/[\r\n]+/', ' ', $arg) : $arg; }
+
 		public static function log_error($arg): void
-			{ self::call_logger($arg, PneLogger::AS_ERROR); }
+			{ self::call_logger(self::one_line($arg), PneLogger::AS_ERROR); }
 
 		public static function log_info($arg): void
-			{ self::call_logger($arg, PneLogger::AS_INFO); }
+			{ self::call_logger(self::one_line($arg), PneLogger::AS_INFO); }
 
 		public static function got_upgrade(string $repo, string $curr_ver, string $stored_ver_date, callable $on_upd): bool {
 			if ($stored_ver_date == "$curr_ver ".date('Y-m-d')) # check is daily
@@ -312,7 +322,7 @@ namespace Payneteasy {
 			elseif (empty($response))
 				throw new PneException('Version response is empty');
 
-			curl_close($Curl);
+			if (PHP_VERSION_ID < 80000) curl_close($Curl); # no effect since PHP 8.0, deprecated in 8.5
 
 			if (!preg_match('/\bv?((?:\d+\.){1,2}\d+)$/', ($tag = array_reverse(preg_split('/ +/', (json_decode($response, true)['name'])))[0]), $match))
 				throw new PneException("Version tag is malformed: '$tag'");
@@ -385,7 +395,7 @@ namespace Payneteasy {
 			$Curl = curl_init("$url&".http_build_query($params));
 			curl_setopt_array($Curl, [ CURLOPT_RETURNTRANSFER => 1, CURLOPT_TIMEOUT => 5 ]);
 			curl_exec($Curl);
-			curl_close($Curl);
+			if (PHP_VERSION_ID < 80000) curl_close($Curl); # no effect since PHP 8.0, deprecated in 8.5
 		}
 
 		private function fake_response(string $action, array $data): array {
@@ -505,7 +515,7 @@ namespace Payneteasy {
 				$left = $err >= 500;
 			}
 
-			curl_close($Curl);
+			if (PHP_VERSION_ID < 80000) curl_close($Curl); # no effect since PHP 8.0, deprecated in 8.5
 
 			if (empty($errmsg) && empty($response))
 				$errmsg = 'Card processing response is empty';

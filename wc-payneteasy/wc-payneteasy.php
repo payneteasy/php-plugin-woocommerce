@@ -3,7 +3,7 @@
 	* Plugin Name: Payneteasy payment system
 	* Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
 	* Description: Allows you to use payment system Payneteasy with the WooCommerce.
-	* Version: 1.6.12
+	* Version: 1.6.13
 	* Author: Payneteasy
 	* Author URI: https://payneteasy.com/
 	* Text Domain: wc-payneteasy
@@ -205,12 +205,15 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				wp_send_json([ 'success' => true ]); # page reloaded
 			}
-			catch (\Exception $e) {
+			catch (\Throwable $e) {
 				if ($e instanceof PneException)
 					$this->order_exception_note($O, $e);
 
 				$clause = -1 == $e->getCode() ? 'info_text' : 'error_text';
-				wp_send_json([ 'success' => false, $clause => self::_T($e->getMessage()) ]); # page not reloaded, show text
+				if (!($e instanceof \Exception))
+					PneApi::log_error('ajax: '.get_class($e).': '.$e->getMessage()); # the details are in the log, not in the answer
+
+				wp_send_json([ 'success' => false, $clause => self::_T($e instanceof \Exception ? $e->getMessage() : 'An error occurred, see the log.') ]); # page not reloaded, show text
 			}
 		}
 
@@ -219,9 +222,11 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				// Non-scalar request values (orderId[]=1) are ignored
 				[ $order_id, $key ] = array_map(fn($k) => is_scalar($v = $_GET[$k] ?? '') ? (string)$v : '', [ 'orderId', 'key' ]);
 
-				// The key is checked before the lock: a request with a wrong key does not wait
-				if (!hash_equals($this->order($order_id)->get_order_key(), $key))
-					throw new \Exception(self::_T('Invalid order key.'));
+				// The key is checked before the lock: a request with a wrong key does not wait.
+				// An unknown order, a refund record and a wrong key get the same answer.
+				$Known = ctype_digit($order_id) ? wc_get_order((int)$order_id) : false;
+				if (!($Known instanceof \WC_Order) || $key === '' || !hash_equals($Known->get_order_key(), $key))
+					throw new \Exception('Bad return request'); # a plain exception: answered 400 with the neutral text
 
 				// Lock, then read the order again: the webhook may be changing it right now
 				$this->lock_order($order_id);
@@ -232,6 +237,9 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					throw new \Exception(self::_T('Payment method is not "Payneteasy Payment System".'));
 
 				$this->OrderStatus->set($O, $Pr = $this->check_PaymentStatus($O));
+
+				if ($Pr->is_processing() && $Pr->redirect_to && 0 !== stripos((string)$Pr->redirect_to, 'https://'))
+					throw new \Exception('The gateway redirect address is not a https address');
 
 				if ($Pr->is_processing() && $Pr->redirect_to)
 					wp_redirect($Pr->redirect_to);
@@ -328,13 +336,20 @@ function hook_init_wc_paynet_payment_gateway(): void {
 						$this->order_exception_note($O, $e);
 				}
 
-				PneApi::log_error("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id &rarr; ".preg_replace('/[\r\n]+/', ' ', $e->getMessage()));
+				PneApi::log_error("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id -> ".preg_replace('/[\r\n]+/', ' ', $e->getMessage()));
 
-				die(esc_html($e instanceof \Exception ? $this->customer_text($e, 'error') : 'error'));
+				die('error'); # the gateway needs no text
 			}
 		}
 
 		public function hook_auto_capture($order_id, $status_from, $status_to, $order): void {
+			// An authorized order moved on by hand without a capture: no money is taken
+			if ($order->get_payment_method() == $this->id && 'authorized' == $status_from && in_array($status_to, [ 'processing', 'completed' ], true)
+					&& (!$this->Cfg->IS_PREAUTH || $this->Cfg->IS_CAPTURE_MANUAL)) {
+				$order->add_order_note(self::_T('The order was moved from "Authorized" without a capture: the payment is not taken. Move the order back to "Authorized" and make the capture on it.'));
+				return;
+			}
+
 			if ($order->get_payment_method() != $this->id || !$this->Cfg->IS_PREAUTH || $this->Cfg->IS_CAPTURE_MANUAL
 					|| $status_from != 'authorized' || !in_array($status_to, [ is_admin() ? 'paid' : '', 'processing', 'completed' ]))
 				return;
@@ -351,7 +366,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					|| !($details = $order->get_meta('_payneteasy_payment_details')))
 				return;
 
-			$country_code = strstr($cc = get_option('woocommerce_default_country'), ':', true) ?: $cc;
+			$country_code = strstr($cc = (string)get_option('woocommerce_default_country'), ':', true) ?: $cc;
 
 			$rows = array_filter([
 				self::_T('Card type') => $details['card_type'] ?? null,
@@ -373,8 +388,13 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		}
 
 		// Card data is entered on the shop page in the direct mode: only over https
-		public function is_available(): bool
-			{ return parent::is_available() && ($this->Cfg->IS_FORM || is_ssl()); }
+		// A method with empty gateway settings cannot take a payment: it is not shown
+		public function is_available(): bool {
+			$prefix = $this->Cfg->IS_LIVE ? 'LIVE_' : 'SANDBOX_';
+			$empty = array_filter([ 'URL', 'END_POINT', 'LOGIN', 'CONTROL_KEY' ], fn($k) => '' === trim((string)$this->Cfg->{$prefix.$k}));
+
+			return parent::is_available() && !$empty && ($this->Cfg->IS_FORM || is_ssl());
+		}
 
 		public function payment_fields(): void
 			{ WC_Payneteasy_CheckoutForm::show($this->id, $this->description, $this->Cfg); }
@@ -462,6 +482,10 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				$sale = $this->make_sale($O);
 
+				// The customer is sent only to a https address
+				if (isset($sale['redirect-url']) && 0 !== stripos((string)$sale['redirect-url'], 'https://'))
+					throw new \Exception('The gateway payment link is not a https address');
+
 				if (isset($sale['redirect-url']))
 					$O->add_order_note(self::_T('Payment link generated: %s', $sale['redirect-url']));
 
@@ -518,7 +542,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				$O = $this->order($order_id);
 
 				// The refund being made goes through the gateway (WooCommerce removes it if this fails)
-				$this->OrderStatus->mark_gateway_refund($O);
+				$this->OrderStatus->mark_gateway_refund($O, $amount);
 
 				$response = $this->Api->return([
 					'amount' => $amount ?? $O->get_total(),
@@ -534,7 +558,9 @@ function hook_init_wc_paynet_payment_gateway(): void {
 						try {
 							$state = $this->Api->status([ 'client_orderid' => $order_id, 'orderid' => $this->paynet_id($O), 'by-request-sn' => $serial ]);
 						}
-						catch (PneException $e) {
+						catch (\Throwable $e) {
+							if (!($e instanceof PneException))
+								PneApi::log_error('refund recheck: '.get_class($e).': '.$e->getMessage());
 							break; # no usable answer: the refund is recorded, the notification corrects it
 						}
 
@@ -571,7 +597,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 							if ('reversal/approved' == "$Pr" && $this->OrderStatus->is_refund_total($O, $Pr))
 								return true;
 						}
-						catch (\Exception $ignored) {}
+						catch (\Throwable $ignored) {}
 
 						sleep(1);
 					}
@@ -665,9 +691,13 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				return true;
 			}
-			catch (\Exception $e) {
-				if ($keep_status === '')
+			catch (\Throwable $e) {
+				if ($keep_status === '') {
+					if (!($e instanceof PneException) && !($e instanceof WC_Payneteasy_LockException))
+						$O->add_order_note(self::_T('The capture could not be completed, check the payment: %s', $e->getMessage()));
+
 					return $e instanceof PneException && 'paid' == $this->order_exception_note($O, $e, self::DO_RECHECK_STATUS);
+				}
 
 				// The order was moved on by the merchant: what the gateway says now decides
 				if ($e instanceof PneException)
@@ -676,7 +706,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				try {
 					$Pr = $e instanceof WC_Payneteasy_LockException ? null : $this->check_PaymentStatus($O);
 				}
-				catch (\Exception $ignored) {
+				catch (\Throwable $ignored) {
 					$Pr = null;
 				}
 
@@ -704,8 +734,8 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 		// The text shown outside the admin area. The details of a gateway or network error
 		// (gateway answer, host names) go to the log and the order notes only.
-		private function customer_text(\Exception $e, string $neutral): string
-			{ return $e instanceof PneException ? self::_T($neutral) : $e->getMessage(); }
+		private function customer_text(\Throwable $e, string $neutral): string
+			{ return self::_T($neutral); }
 
 		private function order($order_id=null): object {
 			if (empty($order_id))
@@ -857,7 +887,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					if ($O->get_status() != ($after = $this->OrderStatus->set($O, $this->check_PaymentStatus($O))))
 						return $after;
 				}
-				catch (\Exception $e) {}
+				catch (\Throwable $e) {}
 			}
 
 			return '';
@@ -931,7 +961,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			if (count($def) == 1)
 				[ $type, $title, $field['class'] ] = [ 'title', ucfirst($key), 'pne-section-title' ];
 			elseif ('?' == substr($key, -1)) {
-				[ $type, $key, $field['default'] ] = [ 'checkbox', chop($key, '?'), $key == 'enabled' ? 'yes' : 'no' ];
+				[ $type, $key, $field['default'] ] = [ 'checkbox', chop($key, '?'), 'no' ];
 				if (is_array($descr)) {
 					[ $off, $on ] = $Cfg->$key ? [ ' hidden', '' ] : [ '', ' hidden' ];
 					$descr = [ "<span{$off} id=\"pne-{$key}-desc-off\">%s</span><span{$on} id=\"pne-{$key}-desc-on\">%s</span>", ...$descr ];
@@ -1041,8 +1071,11 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		public static function hook_payment_complete_to(string $status, $order_id = null, $order = null): string
 			{ return $order && PNE_PLUGIN_ID == $order->get_payment_method() ? 'paid' : $status; }
 
-		public static function hook_email_paid($order_id, $order): void
-			{ WC()->mailer()->get_emails()['WC_Email_Customer_Processing_Order']->trigger($order_id, $order); }
+		public static function hook_email_paid($order_id, $order): void {
+			// The email class may be removed by a filter or another plugin
+			if ($Email = WC()->mailer()->get_emails()['WC_Email_Customer_Processing_Order'] ?? null)
+				$Email->trigger($order_id, $order);
+		}
 	}
 
 	class WC_Payneteasy_OrderStatusHandler { use PneString;
@@ -1125,6 +1158,18 @@ function hook_init_wc_paynet_payment_gateway(): void {
 						&& $O->get_meta('_payneteasy_late_payment') !== ($paynet_id = (string)$Pr->paynet_order_id)) {
 					$O->add_order_note(self::_T('Gateway approved payment %s for the cancelled order. Check the order and refund the payment if needed.', $paynet_id));
 					$O->update_meta_data('_payneteasy_late_payment', $paynet_id);
+					$O->save();
+				}
+
+				return $O->get_status();
+			}
+
+			// A capture reported for an order the merchant has refunded, cancelled or failed
+			// does not reopen it: the merchant gets a note, once per payment
+			if (!$force && 'capture' === (string)$Pr->transaction_type && 'paid' == $action && in_array($O->get_status(), [ 'refunded', 'cancelled', 'failed' ], true)) {
+				if ($O->get_meta('_payneteasy_late_capture') !== ($paynet_id = (string)$Pr->paynet_order_id)) {
+					$O->add_order_note(self::_T('Gateway reports a captured payment %s for the order in status "%s". The order is not changed: check the payment.', $paynet_id, $O->get_status()));
+					$O->update_meta_data('_payneteasy_late_capture', $paynet_id);
 					$O->save();
 				}
 
@@ -1278,11 +1323,14 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			{ return round(array_sum(array_map(fn($R) => (float)$R->get_amount(), $this->gateway_refunds($O))), 2); }
 
 		// The refund being made (the newest one of the order) goes through the gateway
-		public function mark_gateway_refund(object $O): bool {
+		public function mark_gateway_refund(object $O, $amount = null): bool {
 			$this->mark_earlier_refunds($O);
 
-			// The newest refund is the one with the highest id (the list is ordered by date)
-			$Refund = array_reduce($O->get_refunds(), fn($newest, $R) => !$newest || $R->get_id() > $newest->get_id() ? $R : $newest);
+			// The refund being made is the newest one that is not marked yet and has the amount of
+			// this request (two refunds may be made at the same time: each marks its own)
+			$open = array_filter($O->get_refunds(), fn($R) => '1' !== (string)$R->get_meta('_payneteasy_gateway'));
+			$mine = null !== $amount ? array_filter($open, fn($R) => round((float)$R->get_amount(), 2) == round((float)$amount, 2)) : [];
+			$Refund = array_reduce($mine ?: $open, fn($newest, $R) => !$newest || $R->get_id() > $newest->get_id() ? $R : $newest);
 
 			if ($Refund) {
 				$Refund->update_meta_data('_payneteasy_gateway', '1');
@@ -1341,6 +1389,7 @@ function hook_uninstall_wc_paynet_payment_gateway(): void {
 	delete_option('pne_admin_notice_info');
 	delete_option('pne_log_viewer_per_page');
 	delete_transient('pne_update_info');
+	delete_transient('payneteasy/php-plugin-woocommerce'); # the cache of the self updater
 
 	if ('yes' == (get_option('woocommerce_wc_payneteasy_settings')['delete_data_on_uninstall'] ?? '') && true === Payneteasy\def_val('WC_PAYNETEASY_UNINSTALL_DATA')) {
 		// The log files of the plugin: their names start with its id (the suffix depends on the WooCommerce version)
@@ -1363,8 +1412,13 @@ function hook_register_wc_payneteasy_blocks_support(): void {
 		public function initialize(): void
 			{ $this->settings = get_option('woocommerce_wc_payneteasy_settings', []); }
 
-		public function is_active(): bool
-			{ return filter_var($this->get_setting('enabled', false), FILTER_VALIDATE_BOOLEAN); }
+		// As is_available() of the gateway: enabled, and the settings of the current mode are filled in
+		public function is_active(): bool {
+			$prefix = filter_var($this->get_setting('IS_LIVE', false), FILTER_VALIDATE_BOOLEAN) ? 'LIVE_' : 'SANDBOX_';
+			$empty = array_filter([ 'URL', 'END_POINT', 'LOGIN', 'CONTROL_KEY' ], fn($k) => '' === trim((string)$this->get_setting($prefix.$k, '')));
+
+			return filter_var($this->get_setting('enabled', false), FILTER_VALIDATE_BOOLEAN) && !$empty;
+		}
 
 		public function get_payment_method_script_handles(): array {
 			wp_register_script('payneteasy-checkout', PNE_PLUGIN_URL.'assets/js/checkout.js', ['jquery'], PNE_PLUGIN_VERSION, true);

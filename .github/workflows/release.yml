@@ -13,7 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Check release
         id: check
@@ -25,6 +27,11 @@ jobs:
           # whose sha256 is in installation/update.json: do not replace it
           # The tag name is passed through the environment, never pasted into the script
           case "$TAG" in v[0-9]*) ;; *) echo "Unexpected tag name"; exit 1 ;; esac
+          # Only a commit of the main branch is released
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "The tagged commit is not on the main branch"
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists, skipping"
             echo "exists=true" >> "$GITHUB_OUTPUT"
@@ -35,7 +42,9 @@ jobs:
       - name: Build zip
         if: steps.check.outputs.exists != 'true'
         run: |
-          dir_name=$(ls -d */ | grep -v '^installation/$' | sed 's#/##')
+          # The plugin folder is fixed: other top-level folders never get into the archive
+          dir_name=wc-payneteasy
+          test -f "$dir_name/wc-payneteasy.php"
           echo "dir_name=$dir_name" >> "$GITHUB_ENV"
           zip -r "${dir_name}.zip" "$dir_name"
 

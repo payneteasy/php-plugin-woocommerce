@@ -3,7 +3,7 @@
 	* Plugin Name: Payneteasy payment system
 	* Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
 	* Description: Allows you to use payment system Payneteasy with the WooCommerce.
-	* Version: 1.6.13
+	* Version: 1.6.14
 	* Author: Payneteasy
 	* Author URI: https://payneteasy.com/
 	* Text Domain: wc-payneteasy
@@ -441,12 +441,20 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				if ($this->paynet_id($O) !== '' && !in_array($O->get_status(), [ 'pending', 'failed' ], true))
 					return [ 'result' => 'success', 'redirect' => $this->return_url($O) ];
 
-				// The order has a payment attempt: a new sale starts only when that attempt has failed
-				if ($this->paynet_id($O) !== '') {
-					$Pr = null;
+				// The order has a payment attempt of this module: a new sale starts only when that
+				// attempt has failed. The transaction id may be of another payment method the customer
+				// tried first; orders of older versions have no mark, their gateway ids are numbers.
+				// The attempt of this module is checked even if another method has written the
+				// transaction id since then.
+				$attempt = (string)$O->get_meta('_payneteasy_attempt');
+				if ($attempt === '')
+					$attempt = (string)(((array)($O->get_meta('_payneteasy_form') ?: []))['id'] ?? '');
+				if ($attempt === '' && ctype_digit($this->paynet_id($O)))
+					$attempt = $this->paynet_id($O);
 
+				if ($attempt !== '') {
 					try {
-						$Pr = $this->check_PaymentStatus($O);
+						$Pr = $this->check_PaymentStatus($O, $attempt);
 					}
 					catch (PneTransportException $e) {
 						// The gateway did not answer: nothing is known about the attempt now,
@@ -456,27 +464,52 @@ function hook_init_wc_paynet_payment_gateway(): void {
 						return $this->payment_failure(self::TEXT_TRY_LATER);
 					}
 					catch (\Exception $e) {
-						// The gateway answered that it has no such payment of this order: a new sale
+						// An error answer to the request, an answer of another type or one that does not
+						// name this order and payment says nothing about the attempt: it may still be
+						// paid, so no second sale is sent and the order is not changed. (A payment the
+						// gateway does not know comes as a status-response with the status "error".)
 						if ($e instanceof PneException)
 							$this->order_exception_note($O, $e);
+						$O->add_order_note(self::_T('No new payment was started: the status of the earlier payment attempt %s could not be checked (%s). Check the PaynetEasy account before this order is paid again.', $attempt, $e->getMessage()));
+
+						return $this->payment_failure(self::TEXT_UNKNOWN);
 					}
 
-					if ($Pr && in_array($this->OrderStatus->action($Pr), [ 'paid', 'authorized' ], true)) {
+					// The gateway named the attempt: it is the payment of the order again (another
+					// method may have written its own id meanwhile)
+					if ($attempt !== $this->paynet_id($O)) {
+						$O->set_transaction_id($attempt);
+						$O->save();
+					}
+
+					if (in_array($this->OrderStatus->action($Pr), [ 'paid', 'authorized' ], true)) {
 						$this->OrderStatus->set($O, $Pr);
 
 						return [ 'result' => 'success', 'redirect' => $this->return_url($O) ];
 					}
 
-					if ($Pr && $Pr->is_processing()) {
+					if ($Pr->is_processing()) {
 						// The payment form of the attempt is opened again for the same amount
 						$form = (array)($O->get_meta('_payneteasy_form') ?: []);
 
 						if (!$this->Cfg->IS_FORM)
 							return [ 'result' => 'success', 'redirect' => $this->return_url($O) ];
 
-						if (($form['id'] ?? '') === $this->paynet_id($O) && ($form['amount'] ?? '') === (string)$O->get_total()
+						if (($form['id'] ?? '') === $attempt && ($form['amount'] ?? '') === (string)$O->get_total()
 								&& ($form['currency'] ?? '') === $O->get_currency() && 0 === strpos((string)($form['url'] ?? ''), 'https://'))
 							return [ 'result' => 'success', 'redirect' => $form['url'] ];
+
+						// The attempt is still open and its form can not be shown again (the order
+						// was changed): no second payable sale while it may still be paid
+						return $this->payment_failure(self::TEXT_UNKNOWN);
+					}
+
+					// Only a final refusal of the attempt lets a new sale start: any other status
+					// (unknown, an approval for another amount) may mean the money was taken
+					elseif (!in_array((string)$Pr->status, [ 'declined', 'filtered', 'error' ], true)) {
+						$this->OrderStatus->set($O, $Pr);
+
+						return $this->payment_failure(self::TEXT_UNKNOWN);
 					}
 				}
 
@@ -852,6 +885,8 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				'server_callback_url' => home_url('?wc-api=wc_payneteasy_webhook') ]);
 
 			$O->set_transaction_id($response['paynet-order-id']);
+			// The attempt of this module: the transaction id of the order may come from another method
+			$O->update_meta_data('_payneteasy_attempt', (string)$response['paynet-order-id']);
 			// The form of the attempt, with the amount it was created for
 			$O->update_meta_data('_payneteasy_form', isset($response['redirect-url']) ? [ 'id' => (string)$response['paynet-order-id'],
 				'url' => (string)$response['redirect-url'], 'amount' => (string)$total, 'currency' => $O->get_currency() ] : []);

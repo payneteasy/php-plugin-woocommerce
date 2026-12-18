@@ -3,7 +3,7 @@
 	* Plugin Name: Payneteasy payment system
 	* Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
 	* Description: Allows you to use payment system Payneteasy with the WooCommerce.
-	* Version: 1.6.14
+	* Version: 1.6.15
 	* Author: Payneteasy
 	* Author URI: https://payneteasy.com/
 	* Text Domain: wc-payneteasy
@@ -429,7 +429,10 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				// A card sale of this order got no answer a short time ago: it may have been
 				// made, so no new sale is sent until its result comes or the wait is over
-				if (($until = (int)$O->get_meta('_payneteasy_unknown_until')) > 0) {
+				// The gateway is asked for that sale by the order number first: a sale found
+				// there becomes the attempt of the order and is checked below
+				if (($until = (int)$O->get_meta('_payneteasy_unknown_until')) > 0
+						&& !$this->lookup_lost_sale($O, $until - self::UNKNOWN_SECONDS)) {
 					if (time() < $until)
 						return $this->payment_failure(self::TEXT_UNKNOWN);
 
@@ -853,6 +856,64 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			}
 			else
 				print('<!DOCTYPE html><html><head><meta charset="'.esc_attr(get_bloginfo('charset')).'"><title>'.esc_html(get_bloginfo('name')).'</title></head><body>'.$content.'</body></html>');
+		}
+
+		/**
+		 * A card sale of the order without an answer, sent at $since: the gateway is asked for the
+		 * sale by the order number. A sale of this order that the order does not know yet, of the
+		 * order total and currency, an operation of the configured kind (sale or preauth) created
+		 * around $since, becomes the attempt of
+		 * the order (TRUE). Any other answer changes nothing (FALSE).
+		 */
+		private function lookup_lost_sale(object $O, int $since): bool {
+			$order_id = (string)$O->get_id();
+			if ($since <= 0)
+				return false;
+
+			try {
+				$r = $this->Api->status_by_order([ 'client_orderid' => $order_id ]);
+			}
+			catch (\Throwable $e) {
+				PneApi::log_error("lookup_lost_sale $order_id: the sale was not looked up by the order number (".get_class($e).')');
+				return false;
+			}
+
+			$f = fn(string $k): string => is_scalar($r[$k] ?? null) ? trim((string)$r[$k]) : '';
+			$paynet_id = $f('paynet-order-id');
+			if ($f('merchant-order-id') !== $order_id || !preg_match('/^[1-9][0-9]{0,18}$/', $paynet_id)) {
+				if ($f('merchant-order-id') === $order_id && !($f('status') === 'error' && $f('error-message') === 'ORDER_NOT_FOUND'))
+					PneApi::log_error("lookup_lost_sale $order_id: the sale was not found by the order number: "
+						.(preg_match('/^[a-z-]{1,20}$/', $f('status')) ? $f('status') : '?').' '
+						.(preg_match('/^[A-Z_]{1,64}$/', $f('error-message')) ? $f('error-message') : ''));
+				return false;
+			}
+
+			// A sale the order already knows is not the lost one
+			$known = array_merge([ (string)$O->get_meta('_payneteasy_attempt'), $this->paynet_id($O),
+				(string)(((array)($O->get_meta('_payneteasy_form') ?: []))['id'] ?? '') ],
+				array_map('strval', (array)($O->get_meta('_payneteasy_extra_payments') ?: [])));
+			if (in_array($paynet_id, $known, true))
+				return false;
+
+			// The same order number may belong to another shop on the endpoint or to an old database:
+			// only the sale of the order total and currency, created around the time of the attempt,
+			// is taken (the gateway gives the time with its zone)
+			$created = strtotime($f('transaction-date'));
+			if (strtolower($f('transaction-type')) !== ($this->Api->is_preauth() ? 'preauth' : 'sale') || !is_numeric($f('amount'))
+					|| (int)round((float)$f('amount') * 100) !== (int)round((float)$O->get_total() * 100)
+					|| strtoupper($f('currency')) !== strtoupper($O->get_currency())
+					|| !$created || $created < $since - 600 || $created > $since + 3600) {
+				PneApi::log_error("lookup_lost_sale $order_id: the payment $paynet_id found by the order number is not the sale of this order (operation, amount, currency or time), not attached");
+				return false;
+			}
+
+			$O->set_transaction_id($paynet_id);
+			$O->update_meta_data('_payneteasy_attempt', $paynet_id);
+			$O->delete_meta_data('_payneteasy_unknown_until');
+			$O->add_order_note(self::_T('The card payment %s, whose request got no answer, was found in the PaynetEasy gateway and attached to the order.', $paynet_id));
+			$O->save();
+
+			return true;
 		}
 
 		private function make_sale(object $O): array {

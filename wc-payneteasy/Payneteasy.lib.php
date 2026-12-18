@@ -335,6 +335,9 @@ namespace Payneteasy {
 		public function is_auth_valid(): bool
 			{ return 'approved' == ($this->status([ 'client_orderid' => 1, 'orderid' => 1 ]))['status']; }
 
+		public function is_preauth(): bool
+			{ return $this->is_preauth; }
+
 		public function is_form(): bool
 			{ return (bool)$this->is_form; }
 
@@ -378,6 +381,10 @@ namespace Payneteasy {
 
 		public function status(array $data): array
 			{ return $this->execute('status', $this->signed($data)); }
+
+		# The sale of the order by the order number only (no gateway id)
+		public function status_by_order(array $data): array
+			{ return $this->execute('status', $this->signed($data, $this->login.$data['client_orderid'].$this->control_key)); }
 
 		public function create_card_ref(array $data): array
 			{ return $this->execute('create-card-ref', $this->signed($data)); }

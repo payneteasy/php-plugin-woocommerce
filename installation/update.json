@@ -2,12 +2,12 @@
 	"name": "Payneteasy online card payment system",
 	"slug": "wc-payneteasy",
 	"author": "<a href='https://payneteasy.com/'>Payneteasy</a>",
-	"version": "1.6.16",
+	"version": "1.6.17",
 	"requires": "6.2",
 	"tested": "7.1.2",
 	"requires_php": "7.4",
 	"last_updated": "2026-12-21",
-	"sha256": "6671ca768fb943f12f544a836f532c14b6eb9d5f48e3086e84d72b0d59fb0edd",
+	"sha256": "0a3a3dfb99dbb9f6daca758d7cf42c82ad74882eaf52183154be1e9332f657a6",
 	"sections" : {
 		"description" : "Allows you to use online card payment system by Payneteasy with the WooCommerce."
 	}

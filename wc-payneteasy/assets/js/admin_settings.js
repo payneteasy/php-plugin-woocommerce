@@ -12,12 +12,16 @@
 
 				(rows[section] ??= []).push($field.closest(row_selector)[0])
 
+				// A control key is never copied: a stored key of the other mode is shown as an empty field
 				var $other = $('#'+field_prefix+(section == 'LIVE' ? 'SANDBOX' : 'LIVE')+'_'+k)
-				$field.on('blur', () => { '' == $other.val() ? $other.val($field.val()) : 0 })
+				if (k != 'CONTROL_KEY')
+					$field.on('blur', () => { '' == $other.val() ? $other.val($field.val()) : 0 })
 			})
 		})
 
 		var $fields = { LIVE:$(fields.LIVE), SANDBOX:$(fields.SANDBOX) }, $rows = { LIVE:$(rows.LIVE), SANDBOX:$(rows.SANDBOX) }
+		// The fields marked required by the page, remembered before the mode toggle changes them
+		$fields.LIVE.add($fields.SANDBOX).each((i, f) => { if (f) $(f).data('pneRequired', f.required ? 1 : 0) })
 
 		var checks = {
 			URL: /^https?:\/\/(?:\w+(?:-\w+)*\.)+\w+\/\w+$/,
@@ -26,7 +30,9 @@
 			CONTROL_KEY: /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i }
 
 		function validateField($f) {
-			var valid = checks[ $f.attr('id').substr(field_prefix.length).replace(/LIVE_|SANDBOX_/, '') ].test($f.val())
+			// An empty field of a stored control key keeps the stored key
+			var valid = ('' == $f.val() && $f.data('pneStored') == 1)
+				|| checks[ $f.attr('id').substr(field_prefix.length).replace(/LIVE_|SANDBOX_/, '') ].test($f.val())
 
 			$f.toggleClass('pne-invalid', !valid).css('background-color', valid ? '' : '#FDD')
 
@@ -47,6 +53,9 @@
 		var $isLive = $('#'+field_prefix+'IS_LIVE')
 		function toggle_isLive(duration=0) {
 			var [on, off] = do_toggle($isLive, 'IS_LIVE') ? ['LIVE','SANDBOX'] : ['SANDBOX','LIVE']
+			// Only the fields of the shown mode are required: a hidden field must not stop the form
+			$fields[off].each((i, f) => { if (f) f.required = false })
+			$fields[on].each((i, f) => { if (f) f.required = $(f).data('pneRequired') == 1 })
 			$rows[off].stop(true, true).fadeOut(duration, () => $rows[on].stop(true, true).fadeIn(duration))
 		}
 

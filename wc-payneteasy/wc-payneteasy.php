@@ -3,7 +3,7 @@
 	* Plugin Name: Payneteasy payment system
 	* Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
 	* Description: Allows you to use payment system Payneteasy with the WooCommerce.
-	* Version: 1.6.16
+	* Version: 1.6.17
 	* Author: Payneteasy
 	* Author URI: https://payneteasy.com/
 	* Text Domain: wc-payneteasy
@@ -64,15 +64,25 @@ function hook_init_wc_paynet_payment_gateway(): void {
 	}
 
 	class WC_Payneteasy_LockException extends \Exception {}
+	# The gateway status answer does not name this order and payment
+	class WC_Payneteasy_StatusMismatch extends \Exception {}
+	# A card sale request that left and got no usable answer
+	class WC_Payneteasy_UnknownResult extends \Exception {}
+
+	// An order whose card sale has no known result yet is not cancelled for an unpaid hold of stock
+	add_filter('woocommerce_cancel_unpaid_order', [PNE_PLUGIN_CLASS, 'hook_keep_unknown_order'], 10, 2);
 
 	class WC_Payneteasy extends WC_Payment_Gateway { use PneString;
 		private $Api, $Cfg, $OrderStatus;
+		private bool $sale_answered = false, $sale_saved = false;
+		private string $sale_id = '';
 		private string $notify_url;
 
 		private const DO_RECHECK_STATUS = 'do_recheck_status';
 		private const UNKNOWN_SECONDS = 1800; # how long a card sale without an answer blocks a new sale
 		private const TEXT_NOT_STARTED = 'The payment could not be started. Please try again later or choose another payment method.';
 		private const TEXT_UNKNOWN = 'The result of the payment is not known yet. Please do not pay again: the store will check the payment and contact you.';
+		private const TICKER_LIMIT = 60; # about 4 minutes of automatic status checks on the wait page
 		private const TEXT_TRY_LATER = 'The payment status could not be checked now. Please try again in a minute.';
 		private const LOCK_TIMEOUT = 40; # seconds, longer than one gateway request
 
@@ -103,6 +113,11 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			add_action("woocommerce_api_{$this->id}_ajax", [$this, 'hook_ajax_handler']);
 			add_action('woocommerce_order_status_changed', [$this, 'hook_auto_capture'], 10, 4);
 			add_action('woocommerce_email_order_details', [$this, 'hook_email_payment_details'], 10, 4);
+		}
+
+		public static function hook_keep_unknown_order($cancel, $order) {
+			return $cancel && is_object($order) && method_exists($order, 'get_payment_method') && $order->get_payment_method() == PNE_PLUGIN_ID
+				&& (int)$order->get_meta('_payneteasy_unknown_until') > time() ? false : $cancel;
 		}
 
 		public static function hook_plugin_action_links(array $links): array
@@ -244,7 +259,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				if ($Pr->is_processing() && $Pr->redirect_to)
 					wp_redirect($Pr->redirect_to);
 				elseif ($Pr->is_processing())
-					$this->print_page($Pr->html ?: $this->ticker_html($O));
+					$this->print_page($Pr->html ?: $this->ticker_html($O, is_scalar($n = $_GET['n'] ?? 0) ? (int)$n : 0));
 				else
 					wp_redirect($O->get_checkout_order_received_url());
 
@@ -270,8 +285,18 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			[ $l_order_id, $l_paynet_id, $l_type, $l_status ] = array_map(fn($v) => substr(preg_replace('/[^\w.-]/', '', (string)$v), 0, 64), [ $order_id, $paynet_id, $type, $status ]);
 
 			try {
-				if (!$this->Api->verify_callback_signature($in))
+				if (!$this->Api->verify_callback_signature($in)) {
+					status_header(400); # not sent by the gateway
 					throw new \Exception(self::_T('Invalid callback signature.'));
+				}
+
+				$verified = true;
+
+				// An order this shop does not have: not a notification for this shop
+				if (!ctype_digit((string)$order_id) || !wc_get_order((int)$order_id)) {
+					status_header(400);
+					throw new \Exception(self::_T('Order #%d not found.', (int)$order_id));
+				}
 
 				// Lock first, then read the order: the customer return may be changing it right now
 				$this->lock_order($order_id);
@@ -283,6 +308,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 						PneApi::log_info("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id: the order has another payment method, merchant note");
 						exit('ok');
 					}
+					status_header(400); # not a payment of this module for the order
 					throw new \Exception(self::_T('Payment method is not "Payneteasy Payment System".'));
 				}
 
@@ -294,9 +320,22 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				if (!$this->OrderStatus->is($O, "$type/$status") || ($current_id !== '' && $current_id !== (string)$paynet_id) || $unknown) {
 					$Pr = $this->check_PaymentStatus($O, $paynet_id);
 
-					// The gateway has confirmed a result of a payment of this order: the wait for
-					// the answer of the card sale is over
-					if ($unknown && !$Pr->is_processing() && $current_id !== (string)$paynet_id) {
+					// The notification reports a final result: while the gateway status of the payment is not final
+					// yet, the order is not changed and the gateway repeats the notification
+					if (in_array((string)$status, [ 'approved', 'declined', 'filtered', 'error' ], true)
+							&& !in_array((string)$Pr->status, [ 'approved', 'declined', 'filtered', 'error' ], true)) {
+						PneApi::log_info("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id: the gateway status is not final yet, repeated");
+						status_header(503);
+						header('Retry-After: 60');
+						die('error');
+					}
+
+					// The gateway has confirmed a result of a payment of this order that the order did not know: it is
+					// the card sale that got no answer, the wait for it is over (a result of an older known attempt is not)
+					$known = array_merge([ (string)$O->get_meta('_payneteasy_attempt'), $current_id,
+						(string)(((array)($O->get_meta('_payneteasy_form') ?: []))['id'] ?? '') ],
+						array_map('strval', (array)($O->get_meta('_payneteasy_extra_payments') ?: [])));
+					if ($unknown && !$Pr->is_processing() && !in_array((string)$paynet_id, $known, true)) {
 						$O->delete_meta_data('_payneteasy_unknown_until');
 						$O->save();
 					}
@@ -333,8 +372,8 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			catch (\Throwable $e) {
 				if ($e instanceof PneTransportException || !($e instanceof \Exception))
 					status_header(500); # the gateway repeats the notification
-				elseif ($e instanceof WC_Payneteasy_LockException)
-					status_header(503); # the gateway repeats the notification
+				elseif ($e instanceof WC_Payneteasy_LockException || $e instanceof WC_Payneteasy_StatusMismatch)
+					status_header(503); # the gateway repeats the notification (the status answer did not name this payment)
 				elseif ($e instanceof PneException) {
 					// The gateway did not give the status now: the notification is repeated
 					status_header(503);
@@ -342,6 +381,8 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					if (isset($O))
 						$this->order_exception_note($O, $e);
 				}
+				elseif (!empty($verified) && 200 === http_response_code())
+					status_header(503); # a signed notification the shop could not process (e.g. the order was not saved): repeated
 
 				PneApi::log_error("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id -> ".preg_replace('/[\r\n]+/', ' ', $e->getMessage()));
 
@@ -463,6 +504,28 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					wc_add_notice(self::_T('%s is a required field.', '<strong>'.esc_html(self::_T($label)).'</strong>'), 'error');
 		}
 
+		// The control key field is shown empty: the stored value is not sent to the browser
+		// (decided when the page is shown: a key saved by this request counts as stored)
+		public function generate_password_html($key, $data) {
+			$attrs = (array)($data['custom_attributes'] ?? []);
+			$attrs['autocomplete'] = 'new-password'; # not a sign-in form: the browser must not fill in a saved password
+			if ('' !== trim((string)$this->get_option($key))) {
+				unset($attrs['required']);
+				$attrs['data-pne-stored'] = '1';
+			}
+			$data['custom_attributes'] = $attrs;
+
+			return preg_replace('/(<input\b[^>]*\btype="password"[^>]*\bvalue=")[^"]*(")/', '$1$2', parent::generate_password_html($key, $data), 1);
+		}
+
+		// An empty control key field keeps the stored key
+		public function validate_password_field($k, $v) {
+			if ('' === trim((string)wp_unslash($v ?? '')) && '' !== trim((string)($this->settings[$k] ?? '')))
+				return $this->settings[$k];
+
+			return $this->validate_text_field($k, $v);
+		}
+
 		public function validate_text_field($k, $v) {
 			// The mode of this save, not the one loaded before it
 			$live = isset($_POST[$this->get_field_key('IS_LIVE')]);
@@ -476,6 +539,9 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		}
 
 		public function process_payment($order_id): array {
+			// The state of a sale of this call only
+			[ $this->sale_answered, $this->sale_saved, $this->sale_id ] = [ false, false, '' ];
+
 			try {
 				if (($O = $this->order($order_id))->get_payment_method() != $this->id)
 					throw new \Exception(self::_T('Payment method is not "Payneteasy Payment System".'));
@@ -510,8 +576,9 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				$attempt = (string)$O->get_meta('_payneteasy_attempt');
 				if ($attempt === '')
 					$attempt = (string)(((array)($O->get_meta('_payneteasy_form') ?: []))['id'] ?? '');
+				$legacy = false;
 				if ($attempt === '' && ctype_digit($this->paynet_id($O)))
-					$attempt = $this->paynet_id($O);
+					[ $attempt, $legacy ] = [ $this->paynet_id($O), true ];
 
 				if ($attempt !== '') {
 					try {
@@ -531,7 +598,17 @@ function hook_init_wc_paynet_payment_gateway(): void {
 						// gateway does not know comes as a status-response with the status "error".)
 						if ($e instanceof PneException)
 							$this->order_exception_note($O, $e);
-						$O->add_order_note(self::_T('No new payment was started: the status of the earlier payment attempt %s could not be checked (%s). Check the PaynetEasy account before this order is paid again.', $attempt, $e->getMessage()));
+						// A transaction id of an order of an older version that the gateway does not know as a payment of
+						// this order may be of another payment method: the merchant is told once how to free the order
+						if ($legacy && $e instanceof WC_Payneteasy_StatusMismatch) {
+							if ($O->get_meta('_payneteasy_legacy_noted') !== $attempt) {
+								$O->add_order_note(self::_T('No new payment was started: the transaction id %s of this order is not a PaynetEasy payment of this order. If it belongs to another payment method and the order is not paid, remove the transaction id of the order to allow a PaynetEasy payment.', $attempt));
+								$O->update_meta_data('_payneteasy_legacy_noted', $attempt);
+								$O->save();
+							}
+						}
+						else
+							$O->add_order_note(self::_T('No new payment was started: the status of the earlier payment attempt %s could not be checked (%s). Check the PaynetEasy account before this order is paid again.', $attempt, $e->getMessage()));
 
 						return $this->payment_failure(self::TEXT_UNKNOWN);
 					}
@@ -600,9 +677,14 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				elseif (!($e instanceof \Exception))
 					PneApi::log_error('process_payment: '.get_class($e).': '.$e->getMessage());
 
-				// The card sale was sent and got no answer: the card may have been charged
-				if ($e instanceof PneTransportException && $e->request_left && !$this->Cfg->IS_FORM) {
-					$O->update_meta_data('_payneteasy_unknown_until', time() + self::UNKNOWN_SECONDS);
+				// The card sale was sent and got no answer (or no usable one, or the shop failed after the answer before
+				// the attempt was saved): the card may have been charged. A saved attempt is checked as usual by its id.
+				if (!$this->Cfg->IS_FORM && (($e instanceof PneTransportException && $e->request_left)
+						|| $e instanceof WC_Payneteasy_UnknownResult || ($this->sale_answered && !$this->sale_saved))) {
+					// The gateway named the sale but the order was not saved: the attempt is saved again and checked
+					// by its id later; only a sale without a known id gets the "unknown" mark
+					if ($this->sale_id === '' || (string)$O->get_meta('_payneteasy_attempt') !== $this->sale_id)
+						$O->update_meta_data('_payneteasy_unknown_until', time() + self::UNKNOWN_SECONDS);
 					$O->add_order_note(self::_T('No answer from the gateway to the card payment request: the payment may have been made. Check it in the PaynetEasy account.'));
 					$O->save();
 
@@ -890,12 +972,20 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		private function return_url(object $O): string
 			{ return home_url("?wc-api={$this->id}_return&orderId={$O->get_id()}&key=".$O->get_order_key()); }
 
-		private function ticker_html(object $O): string {
+		// The page asks the gateway again in a few seconds; after TICKER_LIMIT pages it stops and shows the
+		// "result not known" text with a link to check again by hand
+		private function ticker_html(object $O, int $n = 0): string {
+			$url = $this->return_url($O).'&n='.(min(max($n, 0), self::TICKER_LIMIT) + 1);
+
+			if ($n >= self::TICKER_LIMIT)
+				return '<div style="width: 100%; text-align: center"><p>'.esc_html(self::_T(self::TEXT_UNKNOWN)).'</p>'
+					.'<p><a href="'.esc_url($this->return_url($O)).'">'.esc_html(self::_T('Check status')).'</a></p></div>';
+
 			ob_start();
 
 			?>
 			<div style="width: 100%; text-align: center"><div><h1>Your payment is being processed.</h1></div>
-			<div><a href="<?= $this->return_url($O) ?>" id="ticker">Check status</a></div></div>
+			<div><a href="<?= esc_url($url) ?>" id="ticker">Check status</a></div></div>
 			<script>let t_el = document.getElementById("ticker");let t_s=t_el.innerHTML,t_pos=0,t_iv=setInterval(() => {
 				if (++t_pos <= t_s.length) { if (t_s[t_pos] == " ") t_pos++; t_el.innerHTML = "<span style='color:#09C'>"+t_s.slice(0, t_pos)+"</span>"+t_s.slice(t_pos) }
 				else { clearInterval(t_iv); t_el.click() } }, 300)</script>
@@ -962,6 +1052,11 @@ function hook_init_wc_paynet_payment_gateway(): void {
 					|| strtoupper($f('currency')) !== strtoupper($O->get_currency())
 					|| !$created || $created < $since - 600 || $created > $since + 3600) {
 				PneApi::log_error("lookup_lost_sale $order_id: the payment $paynet_id found by the order number is not the sale of this order (operation, amount, currency or time), not attached");
+				if (!in_array($paynet_id, $noted = array_map('strval', (array)($O->get_meta('_payneteasy_lookup_noted') ?: [])), true)) {
+					$O->add_order_note(self::_T('The gateway has a payment %s with the number of this order, but it is not the card payment of this order without an answer (operation, amount, currency or time differ). It is not attached: check it in the PaynetEasy account.', $paynet_id));
+					$O->update_meta_data('_payneteasy_lookup_noted', array_merge($noted, [ $paynet_id ]));
+					$O->save();
+				}
 				return false;
 			}
 
@@ -977,6 +1072,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		private function make_sale(object $O): array {
 			[ $order_id, $email, $total, $return_url ] = [ $O->get_id(), $O->get_billing_email(), $O->get_total(), $this->return_url($O) ];
 
+			$this->sale_answered = false;
 			$response = $this->Api->sale([
 				'client_orderid' => $order_id,
 				'order_desc' => self::order_description($O),
@@ -1003,6 +1099,14 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				'notify_url' => $this->Cfg->IS_SSN_REQUIRED ? $this->notify_url : '',
 				'server_callback_url' => home_url('?wc-api=wc_payneteasy_webhook') ]);
 
+			// The gateway answered the sale: a failure from here on may follow a charge
+			$this->sale_answered = true;
+
+			// A card sale answer without a gateway id: the sale may have been made, its result is not known
+			if (!$this->Cfg->IS_FORM && !preg_match('/^[1-9][0-9]{0,18}$/', trim((string)($response['paynet-order-id'] ?? ''))))
+				throw new WC_Payneteasy_UnknownResult('The answer to the card sale has no gateway id');
+
+			$this->sale_id = trim((string)$response['paynet-order-id']);
 			$O->set_transaction_id($response['paynet-order-id']);
 			// The attempt of this module: the transaction id of the order may come from another method
 			$O->update_meta_data('_payneteasy_attempt', (string)$response['paynet-order-id']);
@@ -1010,6 +1114,8 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			$O->update_meta_data('_payneteasy_form', isset($response['redirect-url']) ? [ 'id' => (string)$response['paynet-order-id'],
 				'url' => (string)$response['redirect-url'], 'amount' => (string)$total, 'currency' => $O->get_currency() ] : []);
 			$O->save();
+			// The attempt is saved: from here on it is checked by its id
+			$this->sale_saved = true;
 
 			return $response;
 		}
@@ -1025,7 +1131,7 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			// order and this payment is used, otherwise the order is not changed
 			if (trim((string)($response['merchant-order-id'] ?? '')) !== (string)$O->get_id()
 					|| trim((string)($response['paynet-order-id'] ?? '')) !== $paynet_id)
-				throw new \Exception(self::_T('Gateway status does not match the order.'));
+				throw new WC_Payneteasy_StatusMismatch(self::_T('Gateway status does not match the order.'));
 
 			return new Payneteasy_PaymentStatus($response);
 		}
@@ -1107,8 +1213,14 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 			$field = [];
 
-			if ('*' == substr($key, -1))
-				[ $key, $field['custom_attributes'] ] = [ chop($key, '*'), [ 'required' => 'required' ] ];
+			if ('*' == substr($key, -1)) {
+				$key = chop($key, '*');
+				// A stored control key is not shown: its empty field keeps it, so it is not required then
+				if (!('_CONTROL_KEY' === substr($key, -12) && '' !== trim((string)$Cfg->$key)))
+					$field['custom_attributes'] = [ 'required' => 'required' ];
+				else
+					$field['custom_attributes'] = [ 'data-pne-stored' => '1' ];
+			}
 			elseif (isset($dependant))
 				$field['custom_attributes'] = [ 'data-toggle-dependant' => $dependant ];
 
@@ -1125,6 +1237,8 @@ function hook_init_wc_paynet_payment_gateway(): void {
 			}
 			elseif ('description' == $key)
 				[ $type, $field['default'] ] = [ 'textarea', self::_T('Pay with Payneteasy payment') ];
+			elseif ('_CONTROL_KEY' === substr($key, -12))
+				[ $type, $placeholder ] = [ 'password', '' !== trim((string)$Cfg->$key) ? 'Saved; enter a new key to change it' : $placeholder ];
 			else
 				$type = 'text';
 

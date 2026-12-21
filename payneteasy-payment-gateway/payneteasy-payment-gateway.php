@@ -115,8 +115,8 @@ function payneteasy_init_gateway(): void {
 		function __construct() {
 			$this->id = PAYNETEASY_PLUGIN_ID;
 			$this->icon = apply_filters('woocommerce_payneteasy_icon', PAYNETEASY_PLUGIN_URL.'assets/img/payneteasy.png');
-			$this->method_title = __('Payneteasy online card payment system', 'payneteasy-payment-gateway');
-			$this->method_description = __('Allows you to use online card payment system by Payneteasy with the WooCommerce.', 'payneteasy-payment-gateway');
+			$this->method_title = __('PaynetEasy online card payment system', 'payneteasy-payment-gateway');
+			$this->method_description = __('Allows you to use online card payment system by PaynetEasy with WooCommerce.', 'payneteasy-payment-gateway');
 			$this->has_fields = false;
 			$this->supports = [
 				'products', # avoid potential incompatibility
@@ -662,9 +662,11 @@ function payneteasy_init_gateway(): void {
 								$O->save();
 							}
 						}
-						else
-							/* translators: 1: transaction ID, 2: error category. */
-							$O->add_order_note(sprintf(__('No new payment was started: the status of the earlier payment attempt %1$s could not be checked (%2$s). Check the PaynetEasy account before this order is paid again.', 'payneteasy-payment-gateway'), $attempt, get_class($e)));
+						else {
+							PneApi::log_error("attempt check $order_id: ".get_class($e));
+							/* translators: 1: transaction ID, 2: what went wrong. */
+							$O->add_order_note(sprintf(__('No new payment was started: the status of the earlier payment attempt %1$s could not be checked (%2$s). Check the PaynetEasy account before this order is paid again.', 'payneteasy-payment-gateway'), $attempt, self::error_text($e)));
+						}
 
 						return $this->payment_failure(__('The result of the payment is not known yet. Please do not pay again: the store will check the payment and contact you.', 'payneteasy-payment-gateway'));
 					}
@@ -857,7 +859,7 @@ function payneteasy_init_gateway(): void {
 
 					if ($amount < 0.01 || (int)round($amount * 100) > (int)round((float)$O->get_total() * 100)) {
 						/* translators: 1: requested amount, 2: order total with currency. */
-						$O->add_order_note(sprintf(__('Capture amount %1$s is not allowed: it must be more than zero and not more than the order total %2$s.', 'payneteasy-payment-gateway'), $amount, $O->get_total().' '.$O->get_currency()));
+						$O->add_order_note(sprintf(__('Capture amount %1$s is not allowed: it must be more than zero and not more than the order total %2$s.', 'payneteasy-payment-gateway'), number_format($amount, 2, '.', ''), self::amount_text($O->get_total(), $O->get_currency())));
 
 						return false;
 					}
@@ -900,7 +902,7 @@ function payneteasy_init_gateway(): void {
 				if ('capture/approved' == "$Pr") {
 					$O->update_status('paid', isset($amount)
 						/* translators: %s: amount and currency. */
-						? sprintf(__('Payment captured successfully: %s.', 'payneteasy-payment-gateway'), $amount.' '.$O->get_currency())
+						? sprintf(__('Payment captured successfully: %s.', 'payneteasy-payment-gateway'), self::amount_text($amount, $O->get_currency()))
 						: __('Payment captured successfully.', 'payneteasy-payment-gateway'));
 					$O->payment_complete();
 
@@ -930,9 +932,11 @@ function payneteasy_init_gateway(): void {
 			}
 			catch (\Throwable $e) {
 				if ($keep_status === '') {
-					if (!($e instanceof PneException) && !($e instanceof WC_Payneteasy_LockException))
-						/* translators: %s: error category. */
-						$O->add_order_note(sprintf(__('The capture could not be completed, check the payment: %s', 'payneteasy-payment-gateway'), get_class($e)));
+					if (!($e instanceof PneException) && !($e instanceof WC_Payneteasy_LockException)) {
+						PneApi::log_error('capture '.$O->get_id().': '.get_class($e));
+						/* translators: %s: what went wrong. */
+						$O->add_order_note(sprintf(__('The capture could not be completed, check the payment: %s.', 'payneteasy-payment-gateway'), self::error_text($e)));
+					}
 
 					return $e instanceof PneException && 'paid' == $this->order_exception_note($O, $e, self::DO_RECHECK_STATUS);
 				}
@@ -1159,9 +1163,30 @@ function payneteasy_init_gateway(): void {
 		private function paynet_id(object $O): string
 			{ return (string)$O->get_transaction_id(); }
 
+		// What went wrong, for an order note: plain words, the class name goes to the log only
+		private static function error_text(\Throwable $e): string {
+			if ($e instanceof PneTransportException)
+				return __('no usable answer from the gateway', 'payneteasy-payment-gateway');
+			if ($e instanceof PneException)
+				return $e->getCode() > 0
+					/* translators: %d: gateway error code. */
+					? sprintf(__('refused by the gateway, code %d', 'payneteasy-payment-gateway'), $e->getCode())
+					: __('the request was not completed, see the PaynetEasy log', 'payneteasy-payment-gateway');
+			if ($e instanceof WC_Payneteasy_StatusMismatch)
+				return __('the gateway answer does not match this order', 'payneteasy-payment-gateway');
+			if ($e instanceof WC_Payneteasy_LockException)
+				return __('another operation on this order is in progress', 'payneteasy-payment-gateway');
+
+			return __('internal error, see the PaynetEasy log', 'payneteasy-payment-gateway');
+		}
+
+		// An amount with two decimals and the currency, as the gateway uses it
+		private static function amount_text($amount, string $currency): string
+			{ return number_format((float)$amount, 2, '.', '').' '.$currency; }
+
 		private function order_exception_note(object $O, PneException $e, string $extra_action=''): string {
-			/* translators: 1: error number, 2: error category. */
-			$O->add_order_note(sprintf(__('Payneteasy gateway error #%1$d: %2$s', 'payneteasy-payment-gateway'), $e->getCode(), get_class($e)));
+			/* translators: %s: what went wrong. */
+			$O->add_order_note(sprintf(__('PaynetEasy gateway error: %s.', 'payneteasy-payment-gateway'), self::error_text($e)));
 
 			if (self::DO_RECHECK_STATUS == $extra_action) {
 				try {
@@ -1195,7 +1220,7 @@ function payneteasy_init_gateway(): void {
 			$endpointid_label = $Cfg->IS_MULTICURR ? __('Endpoint Group ID', 'payneteasy-payment-gateway') : __('Endpoint ID', 'payneteasy-payment-gateway');
 
 			$form_fields = [
-				[ 'enabled?', __('Enable/Disable', 'payneteasy-payment-gateway'), null, __('Enable Payment system Payneteasy', 'payneteasy-payment-gateway') ],
+				[ 'enabled?', __('Enable/Disable', 'payneteasy-payment-gateway'), null, __('Enable the PaynetEasy payment system', 'payneteasy-payment-gateway') ],
 				[ 'title', __('Title', 'payneteasy-payment-gateway'), __('This controls the title which the user sees during checkout', 'payneteasy-payment-gateway') ],
 				[ 'description', __('Customer Message', 'payneteasy-payment-gateway'), __('The message which you want it to appear to the customer in the checkout page', 'payneteasy-payment-gateway') ],
 				[ 'IS_LIVE?', __('Live mode', 'payneteasy-payment-gateway'), [ __('Sandbox mode is on', 'payneteasy-payment-gateway'), __('Live mode is on', 'payneteasy-payment-gateway') ], __('Enable live mode', 'payneteasy-payment-gateway') ],
@@ -1253,7 +1278,7 @@ function payneteasy_init_gateway(): void {
 					[ $label, $descr ] = [ $descr, null ];
 			}
 			elseif ('description' == $key)
-				[ $type, $field['default'] ] = [ 'textarea', __('Pay with Payneteasy payment', 'payneteasy-payment-gateway') ];
+				[ $type, $field['default'] ] = [ 'textarea', __('Pay with PaynetEasy', 'payneteasy-payment-gateway') ];
 			elseif ('_CONTROL_KEY' === substr($key, -12))
 				[ $type, $placeholder ] = [ 'password', '' !== trim((string)$Cfg->$key) ? __('Saved; enter a new key to change it', 'payneteasy-payment-gateway') : $placeholder ];
 			else

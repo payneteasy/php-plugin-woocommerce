@@ -143,6 +143,8 @@ final class PneApi {
 		$url = $this->gate.'/api/v2/'.$action.($this->is_multicurr ? '/group/' : '/').$this->end_point;
 		if (wp_parse_url($url, PHP_URL_SCHEME) !== 'https' || !wp_parse_url($url, PHP_URL_HOST)
 				|| (wp_parse_url($url, PHP_URL_PORT) ?? 443) !== 443 || !$this->control_key || !$this->end_point) {
+			// Nothing is sent: the settings lack the gateway address, endpoint or key
+			self::log_error(sprintf('PaynetEasy %s not sent: incomplete configuration.', $action));
 			throw new PneException('Incomplete PaynetEasy configuration.');
 		}
 
@@ -185,6 +187,7 @@ final class PneApi {
 			throw new PneTransportException('Unrecognized payment response.');
 		}
 		if ($action !== 'status' && ($result['status'] ?? '') === 'error') {
+			self::log_error(sprintf('PaynetEasy %s answered with status error.', $action));
 			throw new PneException('Gateway refused the operation.');
 		}
 		return $result;

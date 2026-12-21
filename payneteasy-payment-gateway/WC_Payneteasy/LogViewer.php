@@ -37,7 +37,7 @@ class LogViewer {
 	}
 
 	public static function hook_status_tabs(array $tabs): array
-		{ return $tabs + [ self::TAB => __('Payneteasy Log', 'payneteasy-payment-gateway') ]; }
+		{ return $tabs + [ self::TAB => __('PaynetEasy Log', 'payneteasy-payment-gateway') ]; }
 
 	public static function hook_enqueue_admin_scripts(string $hook): void {
 		if ('woocommerce_page_wc-status' !== $hook || Query::text('tab') !== self::TAB || !current_user_can('manage_woocommerce'))

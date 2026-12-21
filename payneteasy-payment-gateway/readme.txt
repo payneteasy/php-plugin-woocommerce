@@ -62,3 +62,4 @@ Check the order notes and merchant account before retrying. Keep the return and 
 * Validate checkout data on the server and limit submitted fields to the selected payment mode.
 * Restrict payment redirects and rebuild supported verification forms without executing remote scripts.
 * Improve translation support, logging and compatibility with existing orders.
+* Use consistent PaynetEasy naming and plain-language order notes.

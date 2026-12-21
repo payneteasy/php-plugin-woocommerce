@@ -2,7 +2,7 @@
 	const settings = getSetting('paymentMethodData', {}).wc_payneteasy || getSetting('wc_payneteasy_data', {})
 	const { __ } = window.wp.i18n
 	PneCheckout.currentMonth = settings.currentMonth
-	const label = settings.title || 'Payneteasy'
+	const label = settings.title || 'PaynetEasy'
 	const icon = settings.icon && h('img', { src: settings.icon, alt: label, style: { maxHeight: '24px', marginRight: '4px' } })
 
 	const isDark = !!document.querySelector('.wc-block-checkout.has-dark-controls')

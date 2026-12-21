@@ -34,7 +34,7 @@ Review your merchant agreement and your provider's data processing terms. The we
 1. Install and activate WooCommerce. Use HTTPS for checkout.
 2. If upgrading from wc-payneteasy 1.x, back up your store, disable removal of settings on uninstall, then deactivate the old plugin. Keep the old plugin files until the migration is verified.
 3. Install and activate PaynetEasy Payment Gateway. Open WooCommerce > Settings > Payments and manage PaynetEasy.
-4. Start in sandbox mode. Enter the API URL, endpoint ID or endpoint group ID, login and control key from your provider. Select Form or Direct and configure capture options.
+4. Start in sandbox mode. Enter the API URL, endpoint ID or endpoint group ID, login and control key from your provider. For an endpoint group ID select Multicurrency mode, for an endpoint ID keep Single currency mode. Select Form or Direct and configure capture options.
 5. Confirm the provider's payment and verification hosts, complete a sandbox transaction and check that notifications reach the store. Test the return flow, a decline and a refund before enabling live mode with separate live credentials.
 
 == Frequently Asked Questions ==
@@ -46,6 +46,10 @@ The gateway ID wc_payneteasy, the WooCommerce settings key, order metadata and c
 = What if verification uses a separate host? =
 
 Ask the payment provider for the exact HTTPS host names. If issuer domains vary, request a provider-hosted verification page on a stable domain before enabling Direct mode. A developer can add approved host names to the payneteasy_payment_redirect_hosts filter. Do not add host names from incoming requests. The plugin accepts an HTTPS redirect or a single POST form with hidden fields (requires PHP DOM). An unsupported page or an unapproved host stops the handoff and adds an order note. Check the transaction before requesting a new payment.
+
+= Why does the payment not start? =
+
+Open WooCommerce > Status > Logs under wc_payneteasy. If the gateway refused the request with code 2, ask your provider whether your ID is an endpoint ID or an endpoint group ID. An endpoint group ID needs Multicurrency mode, an endpoint ID needs Single currency mode. Then check that the login and control key belong to the same sandbox or live account as the URL.
 
 = What happens if a payment is not confirmed? =
 

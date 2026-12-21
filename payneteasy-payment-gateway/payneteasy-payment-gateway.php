@@ -4,7 +4,7 @@
  * Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
  * Description: Accept card payments through PaynetEasy in WooCommerce using a hosted payment form or direct checkout.
  * Version: 2.0.0
- * Author: Payneteasy
+ * Author: PaynetEasy
  * Author URI: https://payneteasy.com/
  * Text Domain: payneteasy-payment-gateway
  * Requires at least: 6.2

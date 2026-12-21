@@ -1,12 +1,11 @@
 .order-status.status-authorized { background:#E2E8F5; color:#3D5A80 }
 .order-status.status-paid { background:#DED; color:#3D5A80 }
 .order-status.status-void { background:#FBE4E6; color:#A13B46 }
-.order-status.status-refunded { background:#F5C2C7; color:#842029 }
 .order-status.status-chargeback { background:#DC3545; color:#FFF }
 
 .pne-transaction-id { display:block }
 
-.notice-info { background-color:#DDF }
+#payneteasy-order-actions .notice-info { background-color:#DDF }
 
 #order_data { position:relative }
 #payneteasy-order-actions { position:absolute; right:23px; bottom:12px; width:max-content; display:flex; flex-wrap:wrap; align-items:flex-end }

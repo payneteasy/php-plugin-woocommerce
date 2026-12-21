@@ -1,15 +1,22 @@
-# Plugin for WordPress with WooCommerce
+# PaynetEasy Payment Gateway for WooCommerce
 
-tested on WordPress 7.1.2, 7.0.4, 6.9.1, 6.8.3, 6.6, 6.2.  
-with WooCommerce 11.1.2, 10.5.2, 9.5.1, 9.3.4, 8.7.0, 7.1.2.
+The 2.x WordPress.org package is built from `payneteasy-payment-gateway/`. See [readme.txt](payneteasy-payment-gateway/readme.txt) for installation, upgrade instructions and the external services disclosure.
 
-# Installation and configuration
+## Moving from 1.x
 
-1. In admin section "Plugins" click "Add Plugin"<br><img src="installation/1.png" alt="plugin installation step 1" width="450"/>
-2. On next page click "Upload plugin"
-3. Then "Select file" <a href="https://github.com/payneteasy/php-plugin-woocommerce/releases/download/v1.6.12/wc-payneteasy.zip">wc-payneteasy.zip</a>
-4. And "Install now"<br><img src="installation/2-4.png" alt="plugin installation steps 2-4, installing plugin" width="450"/>
-5. On next page click "Activate plugin"<br><img src="installation/5.png" alt="plugin installation step 5, activation" width="450"/>
-6. After installation completed, on plugins page, click "Settings"<br><img src="installation/6.png" alt="plugin installation step 6, following to configuration" width="450"/>
-7. And then after filling necessary parameters, click "Save"<br><img src="installation/7.png" alt="plugin installation step 7, editing and saving configuration" width="450"/>
-8. Installation and configuration completed.
+Deactivate `wc-payneteasy` before activating version 2. Keep the old settings and do not enable data deletion during migration. The gateway ID, option key and payment routes remain unchanged. Version 2 does not fetch plugin updates from GitHub.
+
+Confirm the redirect hosts with your provider. To extend the list for issuer authentication, use a site plugin with the provider's exact host names.
+
+```php
+add_filter( 'payneteasy_payment_redirect_hosts', static function ( $hosts ) {
+    $hosts[] = 'issuer.example.org'; // Replace with a verified host.
+    return $hosts;
+} );
+```
+
+## Building and checking
+
+Run `bash tools/package.sh` from the repository root. Install the resulting ZIP on a disposable WordPress site with WooCommerce and Plugin Check. Run the tests on that site as described in [tests/README.md](tests/README.md). Never run payment tests on a production store.
+
+A branch push does not release a version. The GitHub release workflow accepts version tags from main. Publishing to WordPress.org is a separate step.

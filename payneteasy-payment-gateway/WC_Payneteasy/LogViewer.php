@@ -2,7 +2,7 @@
 /**
  *  @author    Payneteasy
  *  @copyright 2007-2026 Payneteasy
- *  @license   Property of Payneteasy
+ *  @license   MIT
  */
 
 declare(strict_types=1);
@@ -12,15 +12,13 @@ namespace WC_Payneteasy;
 if (!defined('ABSPATH')) exit;
 
 add_filter('heartbeat_received', ['WC_Payneteasy\LogViewer', 'hook_heartbeat_received'], 10, 2);
-if (('wc-status' == ($_GET['page'] ?? '')) || (wp_doing_ajax() && 'pne_log_viewer_fetch' == ($_REQUEST['action'] ?? ''))) {
-	add_filter('woocommerce_admin_status_tabs', ['WC_Payneteasy\LogViewer', 'hook_status_tabs']);
-	add_action('woocommerce_admin_status_content_pne-log', ['WC_Payneteasy\LogViewer', 'show']);
-	add_action('wp_ajax_pne_log_viewer_fetch', ['WC_Payneteasy\LogViewer', 'ajax_fetch']);
-	add_action('admin_enqueue_scripts', ['WC_Payneteasy\LogViewer', 'hook_enqueue_admin_scripts']);
-}
+add_filter('woocommerce_admin_status_tabs', ['WC_Payneteasy\LogViewer', 'hook_status_tabs']);
+add_action('woocommerce_admin_status_content_pne-log', ['WC_Payneteasy\LogViewer', 'show']);
+add_action('wp_ajax_pne_log_viewer_fetch', ['WC_Payneteasy\LogViewer', 'ajax_fetch']);
+add_action('admin_enqueue_scripts', ['WC_Payneteasy\LogViewer', 'hook_enqueue_admin_scripts']);
 
 use \Automattic\WooCommerce\Utilities\OrderUtil;
-class LogViewer { use \PneString;
+class LogViewer {
 
 	private const TAB = 'pne-log';
 	private const ENTRY_START = '/^(\S+) (\w+) (.*)$/';
@@ -38,48 +36,63 @@ class LogViewer { use \PneString;
 	}
 
 	public static function hook_status_tabs(array $tabs): array
-		{ return $tabs + [ self::TAB => self::_T('Payneteasy Log') ]; }
+		{ return $tabs + [ self::TAB => __('Payneteasy Log', 'payneteasy-payment-gateway') ]; }
 
 	public static function hook_enqueue_admin_scripts(string $hook): void {
-		if ('woocommerce_page_wc-status' != $hook || ($_GET['tab'] ?? '') != self::TAB)
+		if ('woocommerce_page_wc-status' !== $hook || !isset($_GET['tab']) || !is_string($_GET['tab'])
+				|| sanitize_key(wp_unslash($_GET['tab'])) !== self::TAB || !current_user_can('manage_woocommerce'))
 			return;
 
-		wp_enqueue_script('payneteasy-log-viewer', PNE_PLUGIN_URL.'assets/js/LogViewer.js', ['jquery', 'heartbeat'], PNE_PLUGIN_VERSION, true);
+		wp_enqueue_script('payneteasy-log-viewer', PAYNETEASY_PLUGIN_URL.'assets/js/LogViewer.js', ['jquery', 'heartbeat', 'wp-i18n'], PAYNETEASY_PLUGIN_VERSION, true);
+		wp_set_script_translations('payneteasy-log-viewer', 'payneteasy-payment-gateway');
 		wp_localize_script('payneteasy-log-viewer', 'pneLogViewer', [ 'ajaxUrl' => admin_url('admin-ajax.php?payneteasy_logviewer_poll'), 'nonce' => wp_create_nonce('pne_log_viewer') ]);
-		wp_enqueue_style('payneteasy-log-viewer', PNE_PLUGIN_URL.'assets/css/LogViewer.css', [], PNE_PLUGIN_VERSION);
+		wp_enqueue_style('payneteasy-log-viewer', PAYNETEASY_PLUGIN_URL.'assets/css/LogViewer.css', [], PAYNETEASY_PLUGIN_VERSION);
 	}
 
 	public static function show(): void {
+		if (!current_user_can('manage_woocommerce'))
+			return;
 		$dates = self::get_dates();
 
 		if (!$dates) {
-			echo '<p>'.self::_T('No log entries yet.').'</p>';
+			echo '<p>'.esc_html__('No log files found. Check WooCommerce → Status → Logs if logs are stored in the database.', 'payneteasy-payment-gateway').'</p>';
 			return;
 		}
 
-		$date = in_array($_GET['pne_log_date'] ?? '', $dates)
-			? $_GET['pne_log_date']
-			: $dates[0];
-
-		$per_page = in_array((int)($_GET['pne_log_per_page'] ?? 0), self::PER_PAGE_OPTIONS, true)
-			? (int)$_GET['pne_log_per_page']
-			: self::default_per_page();
-
-		$page = max(1, (int)($_GET['pne_log_page'] ?? 1));
+		$date = isset($_GET['pne_log_date']) && is_string($_GET['pne_log_date']) ? sanitize_text_field(wp_unslash($_GET['pne_log_date'])) : '';
+		if (!in_array($date, $dates, true))
+			$date = $dates[0];
+		$per_page = isset($_GET['pne_log_per_page']) ? absint(wp_unslash($_GET['pne_log_per_page'])) : 0;
+		if (!in_array($per_page, self::PER_PAGE_OPTIONS, true))
+			$per_page = self::default_per_page();
+		$page = isset($_GET['pne_log_page']) ? max(1, absint(wp_unslash($_GET['pne_log_page']))) : 1;
 
 		[ $html, $types, $total ] = self::build_entries($date, $page, $per_page);
 
 		?>
 		<select id="pne-log-date-select">
-			<?= implode('', array_map(fn($d) => '<option value="'.esc_attr($d).'"'.($d == $date ? ' selected' : '').'>'.esc_html($d).'</option>', $dates)) ?>
+			<?php foreach ($dates as $d) : ?>
+				<option value="<?php echo esc_attr($d); ?>" <?php selected($d, $date); ?>><?php echo esc_html($d); ?></option>
+			<?php endforeach; ?>
 		</select>
-		<button type="button" class="button" id="pne-log-toggle-all"><?= self::_T('Expand all') ?></button>
-		<span id="pne-log-type-filters"><?= self::render_type_filters($types) ?></span>
-		<span id="pne-log-page-select-wrap"><?= self::render_page_select($page, $per_page, $total) ?></span>
-		<?= self::render_per_page_select($per_page) ?>
+		<button type="button" class="button" id="pne-log-toggle-all"><?php esc_html_e('Expand all', 'payneteasy-payment-gateway'); ?></button>
+		<span id="pne-log-type-filters"><?php echo wp_kses(self::render_type_filters($types), self::allowed_html()); ?></span>
+		<span id="pne-log-page-select-wrap"><?php echo wp_kses(self::render_page_select($page, $per_page, $total), self::allowed_html()); ?></span>
+		<?php echo wp_kses(self::render_per_page_select($per_page), self::allowed_html()); ?>
 		<br><br>
-		<div id="pne-log"><?= $html ?></div>
+		<div id="pne-log"><?php echo wp_kses($html, self::allowed_html()); ?></div>
 		<?php
+	}
+
+	private static function allowed_html(): array {
+		return [
+			'p' => [], 'em' => [], 'details' => [], 'summary' => [], 'time' => [], 'table' => [],
+			'tr' => [], 'th' => [], 'td' => [], 'code' => ['class' => true],
+			'div' => ['data-level' => true], 'a' => ['href' => true],
+			'label' => ['class' => true], 'span' => ['class' => true, 'data-type' => true],
+			'input' => ['type' => true, 'class' => true, 'value' => true, 'checked' => true],
+			'select' => ['id' => true], 'option' => ['value' => true, 'selected' => true],
+		];
 	}
 
 	public static function ajax_fetch(): void {
@@ -88,29 +101,35 @@ class LogViewer { use \PneString;
 		if (!current_user_can('manage_woocommerce'))
 			wp_die('', '', 403);
 
-		if (!in_array($date = $_POST['date'] ?? '', self::get_dates(), true))
+		$date = isset($_POST['date']) && is_string($_POST['date']) ? sanitize_text_field(wp_unslash($_POST['date'])) : '';
+		if (!in_array($date, self::get_dates(), true))
 			wp_die('', '', 400);
-
-		$per_page = in_array((int)($_POST['per_page'] ?? 0), self::PER_PAGE_OPTIONS, true) ? (int)$_POST['per_page'] : self::default_per_page();
-		$page = max(1, (int)($_POST['page'] ?? 1));
-		$checked = isset($_POST['types']) ? array_filter(explode(',', $_POST['types'])) : null;
+		$per_page = isset($_POST['per_page']) ? absint(wp_unslash($_POST['per_page'])) : 0;
+		if (!in_array($per_page, self::PER_PAGE_OPTIONS, true))
+			$per_page = self::default_per_page();
+		$page = isset($_POST['page']) ? max(1, absint(wp_unslash($_POST['page']))) : 1;
+		$checked = isset($_POST['types']) && is_string($_POST['types'])
+			? array_intersect(['EMERGENCY','ALERT','CRITICAL','ERROR','WARNING','NOTICE','INFO','DEBUG'], explode(',', sanitize_text_field(wp_unslash($_POST['types']))))
+			: null;
 
 		update_option(self::OPTION_PER_PAGE, $per_page);
 
 		[ $html, $types, $total ] = self::build_entries($date, $page, $per_page);
 
 		wp_send_json([
-			'html' => $html,
-			'filters' => self::render_type_filters($types, $checked),
-			'pageSelect' => self::render_page_select($page, $per_page, $total) ]);
+			'html' => wp_kses($html, self::allowed_html()),
+			'filters' => wp_kses(self::render_type_filters($types, $checked), self::allowed_html()),
+			'pageSelect' => wp_kses(self::render_page_select($page, $per_page, $total), self::allowed_html()) ]);
 	}
 
 	private static function log_file_pattern(string $date = '(\d{4}-\d{2}-\d{2})'): string
-		{ return '/^'.preg_quote(PNE_PLUGIN_ID, '/').'-'.$date.'-[0-9a-f]+\.log$/'; }
+		{ return '/^'.preg_quote(PAYNETEASY_PLUGIN_ID, '/').'-'.$date.'-[0-9a-f]+\.log$/'; }
 
 	private static function get_dates(): array {
 		$dates = [];
 
+		if (!defined('WC_LOG_DIR') || !is_dir(WC_LOG_DIR) || !is_readable(WC_LOG_DIR))
+			return [];
 		foreach (scandir(WC_LOG_DIR) ?: [] as $f)
 			if (preg_match(self::log_file_pattern(), $f, $m))
 				$dates[] = $m[1];
@@ -142,19 +161,18 @@ class LogViewer { use \PneString;
 	private static function read_tail(string $path, int $max = 2 * 1024 * 1024): string {
 		self::$tail_cut = false;
 
-		if (!($h = @fopen($path, 'rb')))
+		// Read only the bounded tail, even for a very large local WooCommerce log.
+		if (!is_readable($path) || is_link($path))
 			return '';
-
-		$size = (int)filesize($path);
-		if ($size > $max) {
-			self::$tail_cut = true;
-			fseek($h, $size - $max);
-			fgets($h); # the cut line is dropped
+		$size = wp_filesize($path);
+		self::$tail_cut = $size > $max;
+		$text = file_get_contents($path, false, null, max(0, $size - $max), $max);
+		if ($text === false)
+			return '';
+		if (self::$tail_cut) {
+			$line = strpos($text, "\n");
+			return $line === false ? '' : substr($text, $line + 1);
 		}
-
-		$text = (string)stream_get_contents($h);
-		fclose($h);
-
 		return $text;
 	}
 
@@ -174,6 +192,7 @@ class LogViewer { use \PneString;
 
 	private static function build_entries(string $date, int $page, int $per_page): array {
 		$entries = self::read_entries($date);
+		$page = min($page, max(1, (int)ceil(count($entries) / $per_page)));
 
 		$html = '';
 		foreach (array_slice($entries, ($page - 1) * $per_page, $per_page) as $entry)
@@ -181,9 +200,9 @@ class LogViewer { use \PneString;
 
 		// A large day file is shown from its end: the viewer says so (the counts are for the shown part)
 		if (self::$tail_cut && 1 === $page)
-			$html = '<p><em>'.esc_html(self::_T('Only the last 2 MB of the day file are shown; the counts are for this part.')).'</em></p>'.$html;
+			$html = '<p><em>'.esc_html(__('Only the last 2 MB of the day file are shown; the counts are for this part.', 'payneteasy-payment-gateway')).'</em></p>'.$html;
 
-		return [ $html ?: '<p>'.self::_T('No log entries yet.').'</p>', self::count_by_type($entries), count($entries) ];
+		return [ $html ?: '<p>'.__('No log entries yet.', 'payneteasy-payment-gateway').'</p>', self::count_by_type($entries), count($entries) ];
 	}
 
 	private static function render_per_page_select(int $per_page): string {
@@ -206,12 +225,12 @@ class LogViewer { use \PneString;
 
 		foreach ($counts as $type => $count):
 			$is_checked = null === $checked || in_array($type, $checked, true);
-			?><label class="pne-log-type-filter-label<?= 'ERROR' == $type ? ' pne-log-is-error' : '' ?>">
-					<input type="checkbox" class="pne-log-type-filter" value="<?= esc_attr($type) ?>"<?= $is_checked ? ' checked' : '' ?>>
-						<?= esc_html($type) ?>
+			?><label class="pne-log-type-filter-label<?php echo 'ERROR' == $type ? ' pne-log-is-error' : '' ?>">
+					<input type="checkbox" class="pne-log-type-filter" value="<?php echo esc_attr($type) ?>"<?php echo $is_checked ? ' checked' : '' ?>>
+						<?php echo esc_html($type) ?>
 						<span class="pne-log-type-count-wrap">
-							<span class="pne-log-type-count" data-type="<?= esc_attr($type) ?>"><?= $count ?></span>
-							<span class="pne-log-type-delta" data-type="<?= esc_attr($type) ?>"></span>
+							<span class="pne-log-type-count" data-type="<?php echo esc_attr($type) ?>"><?php echo (int)$count ?></span>
+							<span class="pne-log-type-delta" data-type="<?php echo esc_attr($type) ?>"></span>
 						</span>
 				</label><?php
 		endforeach;

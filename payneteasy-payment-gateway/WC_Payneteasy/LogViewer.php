@@ -18,6 +18,7 @@ add_action('wp_ajax_pne_log_viewer_fetch', ['WC_Payneteasy\LogViewer', 'ajax_fet
 add_action('admin_enqueue_scripts', ['WC_Payneteasy\LogViewer', 'hook_enqueue_admin_scripts']);
 
 use \Automattic\WooCommerce\Utilities\OrderUtil;
+use Payneteasy\Gateway\Query;
 class LogViewer {
 
 	private const TAB = 'pne-log';
@@ -39,8 +40,7 @@ class LogViewer {
 		{ return $tabs + [ self::TAB => __('Payneteasy Log', 'payneteasy-payment-gateway') ]; }
 
 	public static function hook_enqueue_admin_scripts(string $hook): void {
-		if ('woocommerce_page_wc-status' !== $hook || !isset($_GET['tab']) || !is_string($_GET['tab'])
-				|| sanitize_key(wp_unslash($_GET['tab'])) !== self::TAB || !current_user_can('manage_woocommerce'))
+		if ('woocommerce_page_wc-status' !== $hook || Query::text('tab') !== self::TAB || !current_user_can('manage_woocommerce'))
 			return;
 
 		wp_enqueue_script('payneteasy-log-viewer', PAYNETEASY_PLUGIN_URL.'assets/js/LogViewer.js', ['jquery', 'heartbeat', 'wp-i18n'], PAYNETEASY_PLUGIN_VERSION, true);
@@ -59,13 +59,13 @@ class LogViewer {
 			return;
 		}
 
-		$date = isset($_GET['pne_log_date']) && is_string($_GET['pne_log_date']) ? sanitize_text_field(wp_unslash($_GET['pne_log_date'])) : '';
+		$date = Query::text('pne_log_date');
 		if (!in_array($date, $dates, true))
 			$date = $dates[0];
-		$per_page = isset($_GET['pne_log_per_page']) ? absint(wp_unslash($_GET['pne_log_per_page'])) : 0;
+		$per_page = Query::number('pne_log_per_page');
 		if (!in_array($per_page, self::PER_PAGE_OPTIONS, true))
 			$per_page = self::default_per_page();
-		$page = isset($_GET['pne_log_page']) ? max(1, absint(wp_unslash($_GET['pne_log_page']))) : 1;
+		$page = max(1, Query::number('pne_log_page'));
 
 		[ $html, $types, $total ] = self::build_entries($date, $page, $per_page);
 

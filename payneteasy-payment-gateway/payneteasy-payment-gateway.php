@@ -38,12 +38,14 @@ define('PAYNETEASY_PLUGIN_ID', 'wc_payneteasy');
 require_once __DIR__.'/Payneteasy.lib.php';
 require_once __DIR__.'/WC_Payneteasy/Checkout.php';
 require_once __DIR__.'/WC_Payneteasy/Redirect.php';
+require_once __DIR__.'/WC_Payneteasy/Query.php';
 use Payneteasy\Gateway\PneApi;
 use Payneteasy\Gateway\PneConfig;
 use Payneteasy\Gateway\PneException;
 use Payneteasy\Gateway\PneTransportException;
 use Payneteasy\Gateway\Checkout;
 use Payneteasy\Gateway\Redirect;
+use Payneteasy\Gateway\Query;
 
 add_action('admin_init', static function () {
 	if (function_exists('wp_add_privacy_policy_content')) {
@@ -151,17 +153,17 @@ function payneteasy_init_gateway(): void {
 		}
 
 		public function hook_enqueue_admin_scripts($hook): void {
-			if ('woocommerce_page_wc-settings' === $hook && isset($_GET['section']) && is_string($_GET['section'])
-					&& sanitize_key(wp_unslash($_GET['section'])) === $this->id) {
+			global $current_section, $theorder, $post;
+			if ('woocommerce_page_wc-settings' === $hook && $current_section === $this->id) {
 				wp_enqueue_script('payneteasy_admin_settings', PAYNETEASY_PLUGIN_URL.'assets/js/admin_settings.js', ['jquery','wp-i18n'], PAYNETEASY_PLUGIN_VERSION, true);
 				wp_set_script_translations('payneteasy_admin_settings', 'payneteasy-payment-gateway');
 				wp_localize_script('payneteasy_admin_settings', 'pneAdminSettings', [ 'field_prefix' => 'woocommerce_wc_payneteasy_' ]);
 				wp_enqueue_style('payneteasy_admin_settings', PAYNETEASY_PLUGIN_URL.'assets/css/admin_settings.css', [], PAYNETEASY_PLUGIN_VERSION);
 			}
 
-			$admin_id = isset($_GET['id']) && is_string($_GET['id']) ? absint(wp_unslash($_GET['id'])) : 0;
-			if (!$admin_id && isset($_GET['post']) && is_string($_GET['post']))
-				$admin_id = absint(wp_unslash($_GET['post']));
+			// Use the order loaded by WooCommerce (HPOS) or the legacy post editor.
+			$admin_id = $theorder instanceof \WC_Order ? $theorder->get_id()
+				: ($post instanceof \WP_Post && $post->post_type === 'shop_order' ? $post->ID : 0);
 			if (($screen = get_current_screen())
 					&& $screen->id == \Automattic\WooCommerce\Utilities\OrderUtil::get_order_admin_screen()
 					&& $admin_id && current_user_can('manage_woocommerce') && current_user_can('edit_shop_order', $admin_id)
@@ -277,13 +279,12 @@ function payneteasy_init_gateway(): void {
 
 		public function hook_return_handler(): void {
 			try {
-				// Non-scalar request values (orderId[]=1) are ignored
-				$order_id = isset($_GET['orderId']) && is_string($_GET['orderId']) ? sanitize_text_field(wp_unslash($_GET['orderId'])) : '';
-				$key = isset($_GET['key']) && is_string($_GET['key']) ? sanitize_text_field(wp_unslash($_GET['key'])) : '';
+				$order_id = Query::number('orderId');
+				$key = Query::text('key') ?? '';
 
 				// The key is checked before the lock: a request with a wrong key does not wait.
 				// An unknown order, a refund record and a wrong key get the same answer.
-				$Known = ctype_digit($order_id) ? wc_get_order((int)$order_id) : false;
+				$Known = $order_id ? wc_get_order($order_id) : false;
 				if (!($Known instanceof \WC_Order) || $key === '' || !hash_equals($Known->get_order_key(), $key))
 					throw new \Exception('Bad return request'); # a plain exception: answered 400 with the neutral text
 
@@ -302,7 +303,7 @@ function payneteasy_init_gateway(): void {
 					exit;
 				}
 
-				$n = isset($_GET['n']) && is_string($_GET['n']) ? absint(wp_unslash($_GET['n'])) : 0;
+				$n = Query::number('n');
 				Redirect::challenge($O, (string)$Pr->redirect_to, (string)$Pr->html, $this->return_url($O), $n, self::TICKER_LIMIT);
 			}
 			catch (\Throwable $e) {
@@ -319,18 +320,12 @@ function payneteasy_init_gateway(): void {
 
 		public function hook_webhook_handler(): void {
 			// Server callbacks use the gateway signature, not a browser session nonce.
-			$in = [];
-			foreach (['client_orderid', 'orderid', 'type', 'status', 'control'] as $name) {
-				$value = isset($_GET[$name]) && is_string($_GET[$name]) ? wp_unslash($_GET[$name]) : '';
-				if (!preg_match('/^[a-zA-Z0-9_-]{0,64}$/D', $value)) {
-					status_header(400);
-					exit('error');
-				}
-				$in[$name] = $value;
+			$in = Query::notification();
+			if ($in === null) {
+				status_header(400);
+				exit('error');
 			}
 			[ $order_id, $paynet_id, $type, $status ] = [ $in['client_orderid'], $in['orderid'], $in['type'], $in['status'] ];
-			// Request values go to the log: keep only safe characters
-			[ $l_order_id, $l_paynet_id, $l_type, $l_status ] = array_map(fn($v) => substr(preg_replace('/[^\w.-]/', '', (string)$v), 0, 64), [ $order_id, $paynet_id, $type, $status ]);
 
 			try {
 				if (!preg_match('/^[1-9][0-9]{0,18}$/D', $order_id) || !preg_match('/^[1-9][0-9]{0,18}$/D', $paynet_id)
@@ -354,7 +349,7 @@ function payneteasy_init_gateway(): void {
 					// The customer switched the order to another payment method after a payment attempt of this
 					// module: a result of that attempt is told to the merchant, the order itself is not changed
 					if ($this->note_switched_order($O, (string)$paynet_id)) {
-						PneApi::log_info("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id: the order has another payment method, merchant note");
+						PneApi::log_info("$type/$status orderid=$paynet_id client_orderid=$order_id: the order has another payment method, merchant note");
 						exit('ok');
 					}
 					status_header(400); # not a payment of this module for the order
@@ -373,7 +368,7 @@ function payneteasy_init_gateway(): void {
 					// yet, the order is not changed and the gateway repeats the notification
 					if (in_array((string)$status, [ 'approved', 'declined', 'filtered', 'error' ], true)
 							&& !in_array((string)$Pr->status, [ 'approved', 'declined', 'filtered', 'error' ], true)) {
-						PneApi::log_info("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id: the gateway status is not final yet, repeated");
+						PneApi::log_info("$type/$status orderid=$paynet_id client_orderid=$order_id: the gateway status is not final yet, repeated");
 						status_header(503);
 						header('Retry-After: 60');
 						die('error');
@@ -394,14 +389,14 @@ function payneteasy_init_gateway(): void {
 							&& !(in_array($this->OrderStatus->action($Pr), [ 'paid', 'authorized' ], true) && $this->OrderStatus->is_awaiting($O))) {
 						// One more approved payment of an order that is already paid: tell the merchant once per transaction
 						if (in_array($this->OrderStatus->action($Pr), [ 'paid', 'authorized' ], true)
-								&& !in_array($l_paynet_id, $noted = (array)($O->get_meta('_payneteasy_extra_payments') ?: []), true)) {
+								&& !in_array($paynet_id, $noted = (array)($O->get_meta('_payneteasy_extra_payments') ?: []), true)) {
 							/* translators: 1: additional transaction ID, 2: current transaction ID. */
-							$O->add_order_note(sprintf(__('Gateway approved one more payment %1$s of this order (current payment: %2$s). Check the order and refund the payment if needed.', 'payneteasy-payment-gateway'), $l_paynet_id, $current_id));
-							$O->update_meta_data('_payneteasy_extra_payments', array_merge($noted, [ $l_paynet_id ]));
+							$O->add_order_note(sprintf(__('Gateway approved one more payment %1$s of this order (current payment: %2$s). Check the order and refund the payment if needed.', 'payneteasy-payment-gateway'), $paynet_id, $current_id));
+							$O->update_meta_data('_payneteasy_extra_payments', array_merge($noted, [ $paynet_id ]));
 							$O->save();
 						}
 
-						PneApi::log_info("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id: not the current payment, order not changed");
+						PneApi::log_info("$type/$status orderid=$paynet_id client_orderid=$order_id: not the current payment, order not changed");
 						exit('ok');
 					}
 
@@ -415,7 +410,7 @@ function payneteasy_init_gateway(): void {
 					$this->OrderStatus->set($O, $Pr, false);
 				}
 
-				PneApi::log_info("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id");
+				PneApi::log_info("$type/$status orderid=$paynet_id client_orderid=$order_id");
 
 				exit('ok');
 			}
@@ -434,7 +429,7 @@ function payneteasy_init_gateway(): void {
 				elseif (!empty($verified) && 200 === http_response_code())
 					status_header(503); # a signed notification the shop could not process (e.g. the order was not saved): repeated
 
-				PneApi::log_error("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id: ".get_class($e));
+				PneApi::log_error("$type/$status orderid=$paynet_id client_orderid=$order_id: ".get_class($e));
 
 				die('error'); # the gateway needs no text
 			}

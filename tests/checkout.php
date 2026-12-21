@@ -1,6 +1,7 @@
 <?php
 // Run with wp eval-file on a disposable, offline WordPress installation.
 use Payneteasy\Gateway\Redirect;
+use Payneteasy\Gateway\Query;
 
 if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type() !== 'local'
 	|| !defined('WP_HTTP_BLOCK_EXTERNAL') || !WP_HTTP_BLOCK_EXTERNAL) {
@@ -12,6 +13,21 @@ $check = static function ($condition, $case) {
 		throw new RuntimeException($case);
 	echo "PASS $case\n";
 };
+$originalQuery = $_GET;
+$_GET = ['orderId' => '42', 'key' => 'wc_order_abc123', 'n' => '3'];
+$check(Query::number('orderId') === 42 && Query::number('n') === 3 && Query::text('key') === 'wc_order_abc123', 'Return parameters');
+foreach (['-3', '+2', '1e3', '1.1', '12 ', str_repeat('9', 26), ['1']] as $invalid) {
+	$_GET['orderId'] = $invalid;
+	$check(Query::number('orderId') === 0, 'Reject invalid order ID');
+}
+$_GET = ['client_orderid' => '42', 'orderid' => '71', 'type' => 'sale', 'status' => 'approved', 'control' => str_repeat('a', 40)];
+$check(Query::notification() === $_GET, 'Keep callback fields unchanged');
+foreach ([['approved'], 'approved ', 'ap<em>proved', "approved\n", str_repeat('a', 65)] as $invalid) {
+	$_GET['status'] = $invalid;
+	$check(Query::notification() === null, 'Reject malformed callback field');
+}
+$_GET = $originalQuery;
+
 $seed = [
 	'enabled' => 'yes', 'IS_FORM' => 'no', 'IS_LIVE' => 'no', 'IS_SSN_REQUIRED' => 'no',
 	'SANDBOX_URL' => 'https://example.invalid/paynet', 'SANDBOX_LOGIN' => 'offline',

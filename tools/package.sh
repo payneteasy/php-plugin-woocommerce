@@ -9,7 +9,7 @@ stable=$(awk '/^Stable tag:/ {print $3}' "$slug/readme.txt")
 files=(
   "$slug/$slug.php" "$slug/Payneteasy.lib.php" "$slug/index.php"
   "$slug/readme.txt" "$slug/LICENSE.txt"
-  "$slug"/WC_Payneteasy/{Checkout,LogViewer,Redirect,index}.php
+  "$slug"/WC_Payneteasy/{Checkout,LogViewer,Query,Redirect,index}.php
   "$slug"/assets/css/{admin_order,admin_settings,checkout,LogViewer}.css
   "$slug"/assets/js/{admin_order,admin_settings,blocks,challenge,checkout,LogViewer}.js
   "$slug/assets/img/payneteasy.png"

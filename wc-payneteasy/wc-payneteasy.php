@@ -3,7 +3,7 @@
 	* Plugin Name: Payneteasy payment system
 	* Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
 	* Description: Allows you to use payment system Payneteasy with the WooCommerce.
-	* Version: 1.6.15
+	* Version: 1.6.16
 	* Author: Payneteasy
 	* Author URI: https://payneteasy.com/
 	* Text Domain: wc-payneteasy
@@ -276,8 +276,15 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				// Lock first, then read the order: the customer return may be changing it right now
 				$this->lock_order($order_id);
 
-				if (($O = $this->order($order_id))->get_payment_method() != $this->id)
+				if (($O = $this->order($order_id))->get_payment_method() != $this->id) {
+					// The customer switched the order to another payment method after a payment attempt of this
+					// module: a result of that attempt is told to the merchant, the order itself is not changed
+					if ($this->note_switched_order($O, (string)$paynet_id)) {
+						PneApi::log_info("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id: the order has another payment method, merchant note");
+						exit('ok');
+					}
 					throw new \Exception(self::_T('Payment method is not "Payneteasy Payment System".'));
+				}
 
 				$current_id = $this->paynet_id($O);
 				$unknown = (int)$O->get_meta('_payneteasy_unknown_until') > 0;
@@ -340,6 +347,57 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				die('error'); # the gateway needs no text
 			}
+		}
+
+		/**
+		 * A signed notification about a payment attempt of this module for an order that has another payment method
+		 * now. TRUE when the notification is handled: an approved payment gets one private note for the merchant (the
+		 * order is not changed), another final result changes nothing. FALSE when the payment is not an attempt of this
+		 * order. A status that is not final yet, an answer that does not name the payment or a note that could not be
+		 * written end the request with an error, so the gateway repeats it; a failed status request throws (the gateway
+		 * repeats it too).
+		 */
+		private function note_switched_order(object $O, string $paynet_id): bool {
+			$attempts = [ (string)$O->get_meta('_payneteasy_attempt'), (string)(((array)($O->get_meta('_payneteasy_form') ?: []))['id'] ?? '') ];
+			if (!preg_match('/^[1-9][0-9]{0,18}$/', $paynet_id) || !in_array($paynet_id, $attempts, true))
+				return false;
+
+			// The merchant was told about this payment already: nothing to ask the gateway
+			$noted = array_map('strval', (array)($O->get_meta('_payneteasy_switched_noted') ?: []));
+			if (in_array($paynet_id, $noted, true))
+				return true;
+
+			try {
+				$Pr = $this->check_PaymentStatus($O, $paynet_id);
+			}
+			catch (PneException $e) {
+				throw $e;
+			}
+			catch (\Exception $e) {
+				// The answer does not name this payment: its result is not known, the gateway repeats the notification
+				status_header(503);
+				die('error');
+			}
+
+			// Only a final status ends the notification; any other one (processing, unknown) is repeated
+			if (!in_array((string)$Pr->status, [ 'approved', 'declined', 'filtered', 'error' ], true)) {
+				status_header(503);
+				die('error');
+			}
+
+			// Any approved operation except a return of the money (refund, chargeback, cancel) may have taken money
+			if ('approved' === (string)$Pr->status
+					&& !in_array(strtolower(trim((string)$Pr->transaction_type)), [ 'reversal', 'chargeback', 'cancel', 'void' ], true)) {
+				if (!$O->add_order_note(self::_T('Gateway approved the card payment %s of this order after the order was switched to another payment method. This notification did not change the order: check the order and refund the payment (or cancel the authorization) if needed.', $paynet_id))) {
+					// The merchant was not told: the gateway repeats the notification
+					status_header(503);
+					die('error');
+				}
+				$O->update_meta_data('_payneteasy_switched_noted', array_merge($noted, [ $paynet_id ]));
+				$O->save();
+			}
+
+			return true;
 		}
 
 		public function hook_auto_capture($order_id, $status_from, $status_to, $order): void {

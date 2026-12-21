@@ -23,8 +23,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          # The release may be published by hand together with the archive
-          # whose sha256 is in installation/update.json: do not replace it
           # The tag name is passed through the environment, never pasted into the script
           case "$TAG" in v[0-9]*) ;; *) echo "Unexpected tag name"; exit 1 ;; esac
           # Only a commit of the main branch is released
@@ -41,12 +39,9 @@ jobs:
 
       - name: Build zip
         if: steps.check.outputs.exists != 'true'
-        run: |
-          # The plugin folder is fixed: other top-level folders never get into the archive
-          dir_name=wc-payneteasy
-          test -f "$dir_name/wc-payneteasy.php"
-          echo "dir_name=$dir_name" >> "$GITHUB_ENV"
-          zip -r "${dir_name}.zip" "$dir_name"
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash tools/package.sh
 
       - name: Create release
         if: steps.check.outputs.exists != 'true'
@@ -55,6 +50,6 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" \
-            "${dir_name}.zip" \
+            "dist/payneteasy-payment-gateway.zip" \
             --title "Release $TAG" \
             --generate-notes

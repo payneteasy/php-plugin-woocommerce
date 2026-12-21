@@ -3,7 +3,7 @@ jQuery($ => {
 		{ return 0 < $('#pne-log details[open]').length }
 
 	function updateButtonText()
-		{ $('#pne-log-toggle-all').text(anyExpanded() ? 'Collapse all' : 'Expand all') }
+		{ $('#pne-log-toggle-all').text(anyExpanded() ? wp.i18n.__('Collapse all', 'payneteasy-payment-gateway') : wp.i18n.__('Expand all', 'payneteasy-payment-gateway')) }
 
 	function applyTypeFilters() {
 		const checked = $('#pne-log-type-filters .pne-log-type-filter:checked').map((_, that) => that.value).get()
@@ -29,7 +29,7 @@ jQuery($ => {
 				$('#pne-log-page-select-wrap').html(resp.pageSelect)
 				updateButtonText()
 				applyTypeFilters() })
-			.fail(() => alert('Failed to load log entries.'))
+			.fail(() => alert(wp.i18n.__('Failed to load log entries.', 'payneteasy-payment-gateway')))
 	}
 
 	$(document).on('heartbeat-send.pneLog', (event, data) => {

@@ -11,11 +11,6 @@
 				(fields[section] ??= []).push($field[0]);
 
 				(rows[section] ??= []).push($field.closest(row_selector)[0])
-
-				// A control key is never copied: a stored key of the other mode is shown as an empty field
-				var $other = $('#'+field_prefix+(section == 'LIVE' ? 'SANDBOX' : 'LIVE')+'_'+k)
-				if (k != 'CONTROL_KEY')
-					$field.on('blur', () => { '' == $other.val() ? $other.val($field.val()) : 0 })
 			})
 		})
 
@@ -24,7 +19,7 @@
 		$fields.LIVE.add($fields.SANDBOX).each((i, f) => { if (f) $(f).data('pneRequired', f.required ? 1 : 0) })
 
 		var checks = {
-			URL: /^https?:\/\/(?:\w+(?:-\w+)*\.)+\w+\/\w+$/,
+			URL: /^https:\/\/(?:\w+(?:-\w+)*\.)+\w+\/\w+$/,
 			END_POINT: /^\d+$/,
 			LOGIN: /^[a-z][\w-]*\w$/i,
 			CONTROL_KEY: /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i }
@@ -66,7 +61,7 @@
 			var $blink = $('.pne-is-multi')
 			$blink.stop(true, true).fadeOut(200, () => $blink.stop(true, true).fadeIn(200))
 
-			var [from, to] = is_multi ? ['Endpoint ID','Endpoint Group ID'] : ['Endpoint Group ID','Endpoint ID']
+			var [from, to] = is_multi ? [wp.i18n.__('Endpoint ID', 'payneteasy-payment-gateway'),wp.i18n.__('Endpoint Group ID', 'payneteasy-payment-gateway')] : [wp.i18n.__('Endpoint Group ID', 'payneteasy-payment-gateway'),wp.i18n.__('Endpoint ID', 'payneteasy-payment-gateway')]
 			$('.pne-endpointid-label').text((i, s) => s.replace(from, to))
 		}
 

@@ -1,11 +1,11 @@
 window.PneCheckout = {
 	checks: {
-		credit_card_number: { test: v => /^\d{13,19}$/.test(v = v.replace(/\D+/g, '')) && PneCheckout.luhnValid(v) },
-		card_printed_name: /^\s*\p{L}[\p{L} .'-]*$/u,
+		credit_card_number: { test: v => /^\d{13,19}$/.test(v = v.replace(/[ -]/g, '')) && PneCheckout.luhnValid(v) },
+		card_printed_name: /^\s*\p{L}[\p{L}\p{M} .’'-]{0,99}$/u,
 		expire_month: /^(?:0[1-9]|1[0-2])$/,
 		expire_year: /^20\d\d$/,
 		cvv2: /^\d{3,4}$/,
-		ssn: /^\w+/ },
+		ssn: { test: v => /^\d{11}$/.test(v.replace(/[.-]/g, "")) } },
 
 	luhnValid(ccn) {
 		let sum = 0
@@ -19,14 +19,14 @@ window.PneCheckout = {
 			}
 			sum += digit
 		}
-		return ccn.length > 0 && sum % 10 == 0
+		return sum > 0 && sum % 10 == 0
 	},
 
 	formatCcn: value => value.replace(/\D+/g, '').slice(0, 19).replace(/(\d{4})(?=\d)/g, '$1 '),
 
 	expired(month, year) {
-		const now = new Date()
-		return year * 12 + Number(month) < now.getFullYear() * 12 + now.getMonth() + 1
+		const current = this.currentMonth || window.pneCheckoutSettings?.currentMonth
+		return current ? Number(year) * 100 + Number(month) < Number(current) : false
 	},
 
 	invalid(values) {

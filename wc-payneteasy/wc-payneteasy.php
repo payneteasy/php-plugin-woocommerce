@@ -3,7 +3,7 @@
 	* Plugin Name: Payneteasy payment system
 	* Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
 	* Description: Allows you to use payment system Payneteasy with the WooCommerce.
-	* Version: 1.6.17
+	* Version: 1.6.18
 	* Author: Payneteasy
 	* Author URI: https://payneteasy.com/
 	* Text Domain: wc-payneteasy
@@ -85,6 +85,9 @@ function hook_init_wc_paynet_payment_gateway(): void {
 		private const TICKER_LIMIT = 60; # about 4 minutes of automatic status checks on the wait page
 		private const TEXT_TRY_LATER = 'The payment status could not be checked now. Please try again in a minute.';
 		private const LOCK_TIMEOUT = 40; # seconds, longer than one gateway request
+		private const STATUS_WINDOW_MS = 3000; # one wait page status request per order, one run of a signed notification (keep it below the ticker reload, about 3.6 s)
+		private const WINDOW_TTL = 30; # seconds a window mark is kept
+		private const NOTIFICATION_TYPES = [ 'sale', 'preauth', 'capture', 'return', 'reversal', 'refund', 'cancel', 'void', 'chargeback' ];
 
 		function __construct() {
 			$this->id = PNE_PLUGIN_ID;
@@ -251,6 +254,21 @@ function hook_init_wc_paynet_payment_gateway(): void {
 				if ($O->get_payment_method() != $this->id)
 					throw new \Exception(self::_T('Payment method is not "Payneteasy Payment System".'));
 
+				// At most one gateway status request per order in STATUS_WINDOW_MS for the wait page. Inside the
+				// window the order is answered as it is: a waiting order gets the wait page, any other the order page.
+				// The window is claimed under the order lock before the request; a failed request also counts.
+				$window = 'pne_o_'.(int)$order_id; # one key for 12 and 012
+				$now = (int)round(microtime(true) * 1000);
+				$asked = get_transient($window);
+				if (is_numeric($asked) && $now - (int)$asked >= 0 && $now - (int)$asked < self::STATUS_WINDOW_MS) {
+					if ($this->OrderStatus->is_awaiting($O))
+						$this->print_page($this->ticker_html($O, is_scalar($n = $_GET['n'] ?? 0) ? (int)$n : 0));
+					else
+						wp_redirect($O->get_checkout_order_received_url());
+					exit;
+				}
+				set_transient($window, $now, self::WINDOW_TTL);
+
 				$this->OrderStatus->set($O, $Pr = $this->check_PaymentStatus($O));
 
 				if ($Pr->is_processing() && $Pr->redirect_to && 0 !== stripos((string)$Pr->redirect_to, 'https://'))
@@ -300,6 +318,22 @@ function hook_init_wc_paynet_payment_gateway(): void {
 
 				// Lock first, then read the order: the customer return may be changing it right now
 				$this->lock_order($order_id);
+
+				// The same signed notification runs at most once in STATUS_WINDOW_MS: a repeat waits for the lock,
+				// then is answered "retry later" without a gateway request. The window is claimed under the order lock,
+				// even when this run ends with an error (the gateway repeats a notification later than that).
+				// The signature does not cover the type: a known type is part of the key (a capture after a preauth
+				// with the same status is another notification), any other type shares one key
+				$window = 'pne_n_'.md5((in_array((string)$type, self::NOTIFICATION_TYPES, true) ? (string)$type : '').'|'.(string)$in['control']);
+				$now = (int)round(microtime(true) * 1000);
+				$seen = get_transient($window);
+				if (is_numeric($seen) && $now - (int)$seen >= 0 && $now - (int)$seen < self::STATUS_WINDOW_MS) {
+					PneApi::log_info("$l_type/$l_status orderid=$l_paynet_id client_orderid=$l_order_id: the same notification within 3 seconds, repeated");
+					status_header(503);
+					header('Retry-After: 3');
+					die('error');
+				}
+				set_transient($window, $now, self::WINDOW_TTL);
 
 				if (($O = $this->order($order_id))->get_payment_method() != $this->id) {
 					// The customer switched the order to another payment method after a payment attempt of this

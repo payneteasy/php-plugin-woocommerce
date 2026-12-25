@@ -4,7 +4,7 @@ Tags: payments, payment gateway, credit cards, woocommerce
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.0.0
+Stable tag: 2.0.1
 License: MIT
 License URI: https://opensource.org/license/mit
 
@@ -56,6 +56,9 @@ Open WooCommerce > Status > Logs under wc_payneteasy. If the gateway refused the
 Check the order notes and merchant account before retrying. Keep the return and webhook routes reachable and excluded from page caches. Technical logs are available in WooCommerce > Status > Logs under wc_payneteasy.
 
 == Changelog ==
+
+= 2.0.1 =
+* Status checks from the payment wait page are limited to one every 3 seconds per order; repeated gateway notifications within 3 seconds are answered with a retry.
 
 = 2.0.0 =
 * Prepare the WordPress.org distribution and use the WordPress HTTP API and standard update mechanism.

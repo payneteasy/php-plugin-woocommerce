@@ -68,11 +68,11 @@ $makeOrder = static function () {
 	return $order->get_id();
 };
 $seed['enabled'] = 'no';
-$disabled = new WC_Payneteasy();
+$disabled = new Payneteasy_Gateway();
 $check($disabled->process_payment($makeOrder())['result'] === 'failure' && !$requests, 'Disabled gateway cannot start payments');
 $seed['enabled'] = 'yes';
-$direct = new WC_Payneteasy();
-$blocks = new WC_Payneteasy_Blocks_Support();
+$direct = new Payneteasy_Gateway();
+$blocks = new Payneteasy_Blocks_Support();
 $blocks->initialize();
 $check($direct->get_option_key() === 'woocommerce_wc_payneteasy_settings', '1.x option key');
 $_SERVER['HTTPS'] = 'off';
@@ -124,7 +124,7 @@ if (PHP_VERSION_ID < 80100)
 	$statusCheck->setAccessible(true);
 $declined = wc_get_order($id);
 $status = $statusCheck->invoke($direct, $declined);
-(new WC_Payneteasy_OrderStatusHandler())->set($declined, $status);
+(new Payneteasy_OrderStatusHandler())->set($declined, $status);
 $check(wc_get_order($id)->get_status() === 'failed' && count($requests) === 1
 	&& strpos($requests[0][0], '/status/') !== false, 'Final refusal without transaction type');
 
@@ -147,7 +147,7 @@ foreach ([[200, ['type' => 'validation-error', 'error-code' => '1']], [404, []],
 
 $seed['IS_PREAUTH'] = 'yes';
 $seed['IS_MULTICURR'] = 'yes';
-$preauth = new WC_Payneteasy();
+$preauth = new Payneteasy_Gateway();
 $mock = [200, ['type' => 'async-response', 'paynet-order-id' => '103']];
 $check($preauth->process_payment($makeOrder())['result'] === 'success'
 	&& strpos($lastRequest()[0], '/preauth/group/123') !== false, 'Preauthorization via endpoint group');
@@ -155,7 +155,7 @@ $seed['IS_PREAUTH'] = 'no';
 $seed['IS_MULTICURR'] = 'no';
 $seed['IS_FORM'] = 'yes';
 $seed['IS_SSN_REQUIRED'] = 'yes';
-$form = new WC_Payneteasy();
+$form = new Payneteasy_Gateway();
 $blocks->initialize();
 $check($blocks->is_active() && $blocks->get_payment_method_data()['testCard'] === null, 'Hosted form has no test card');
 $_POST['ssn'] = 'invalid';

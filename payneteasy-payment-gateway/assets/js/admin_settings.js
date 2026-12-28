@@ -1,7 +1,7 @@
 ($ => {
 	'use strict'
 
-	var { field_prefix = '', row_selector = 'tr', submitter, submit_hook } = window.pneAdminSettings
+	var { field_prefix = '', row_selector = 'tr', submitter, submit_hook } = window.payneteasyAdminSettings
 
 	$(() => {
 		var fields = {}, rows = {}
@@ -16,7 +16,7 @@
 
 		var $fields = { LIVE:$(fields.LIVE), SANDBOX:$(fields.SANDBOX) }, $rows = { LIVE:$(rows.LIVE), SANDBOX:$(rows.SANDBOX) }
 		// The fields marked required by the page, remembered before the mode toggle changes them
-		$fields.LIVE.add($fields.SANDBOX).each((i, f) => { if (f) $(f).data('pneRequired', f.required ? 1 : 0) })
+		$fields.LIVE.add($fields.SANDBOX).each((i, f) => { if (f) $(f).data('payneteasyRequired', f.required ? 1 : 0) })
 
 		var checks = {
 			URL: /^https:\/\/(?:\w+(?:-\w+)*\.)+\w+\/\w+$/,
@@ -26,10 +26,10 @@
 
 		function validateField($f) {
 			// An empty field of a stored control key keeps the stored key
-			var valid = ('' == $f.val() && $f.data('pneStored') == 1)
+			var valid = ('' == $f.val() && $f.data('payneteasyStored') == 1)
 				|| checks[ $f.attr('id').substr(field_prefix.length).replace(/LIVE_|SANDBOX_/, '') ].test($f.val())
 
-			$f.toggleClass('pne-invalid', !valid).css('background-color', valid ? '' : '#FDD')
+			$f.toggleClass('payneteasy-invalid', !valid).css('background-color', valid ? '' : '#FDD')
 
 			return valid
 		}
@@ -39,8 +39,8 @@
 		function do_toggle($toggle, key) {
 			var is_on = $toggle.is(':checked')
 
-			$('#pne-'+key+'-desc-on').toggle(is_on)
-			$('#pne-'+key+'-desc-off').toggle(!is_on)
+			$('#payneteasy-'+key+'-desc-on').toggle(is_on)
+			$('#payneteasy-'+key+'-desc-off').toggle(!is_on)
 
 			return is_on
 		}
@@ -50,7 +50,7 @@
 			var [on, off] = do_toggle($isLive, 'IS_LIVE') ? ['LIVE','SANDBOX'] : ['SANDBOX','LIVE']
 			// Only the fields of the shown mode are required: a hidden field must not stop the form
 			$fields[off].each((i, f) => { if (f) f.required = false })
-			$fields[on].each((i, f) => { if (f) f.required = $(f).data('pneRequired') == 1 })
+			$fields[on].each((i, f) => { if (f) f.required = $(f).data('payneteasyRequired') == 1 })
 			$rows[off].stop(true, true).fadeOut(duration, () => $rows[on].stop(true, true).fadeIn(duration))
 		}
 
@@ -58,11 +58,11 @@
 		function toggle_isMulticurr() {
 			var is_multi = do_toggle($isMulticurr, 'IS_MULTICURR')
 
-			var $blink = $('.pne-is-multi')
+			var $blink = $('.payneteasy-is-multi')
 			$blink.stop(true, true).fadeOut(200, () => $blink.stop(true, true).fadeIn(200))
 
 			var [from, to] = is_multi ? [wp.i18n.__('Endpoint ID', 'payneteasy-payment-gateway'),wp.i18n.__('Endpoint Group ID', 'payneteasy-payment-gateway')] : [wp.i18n.__('Endpoint Group ID', 'payneteasy-payment-gateway'),wp.i18n.__('Endpoint ID', 'payneteasy-payment-gateway')]
-			$('.pne-endpointid-label').text((i, s) => s.replace(from, to))
+			$('.payneteasy-endpointid-label').text((i, s) => s.replace(from, to))
 		}
 
 		['IS_FORM','IS_CAPTURE_MANUAL','IS_PREAUTH','IS_SSN_REQUIRED'].forEach((key) => {

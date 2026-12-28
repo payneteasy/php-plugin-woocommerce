@@ -47,8 +47,8 @@ jQuery($ => {
 	`)
 
 	$statusColumn.append(`
-		<p class="form-field form-field-wide pne-action">
-			${payneteasy_ajax_var.paynet_order_id ? `<span class="order_number pne-transaction-id">ID ${String(payneteasy_ajax_var.paynet_order_id).replace(/[^0-9]/g, '')}</span>` : ''}
+		<p class="form-field form-field-wide payneteasy-action">
+			${payneteasy_ajax_var.paynet_order_id ? `<span class="order_number payneteasy-transaction-id">ID ${String(payneteasy_ajax_var.paynet_order_id).replace(/[^0-9]/g, '')}</span>` : ''}
 			<button class="button custom-action" id="payneteasy-button-check-status">${wp.escapeHtml.escapeHTML(__('Check status', 'payneteasy-payment-gateway'))}</button>
 		</p>
 	`)
@@ -60,22 +60,22 @@ jQuery($ => {
 
 	if (payneteasy_ajax_var.show_capture) {
 		$statusColumn.append(`
-			<p class="form-field form-field-wide pne-action">
+			<p class="form-field form-field-wide payneteasy-action">
 				<button class="button custom-action" id="payneteasy-button-capture">${wp.escapeHtml.escapeHTML(__('Capture', 'payneteasy-payment-gateway'))}</button>
 			</p>
 		`)
 
-		addModal('pne-capture-form', __('Capture payment', 'payneteasy-payment-gateway'), `
+		addModal('payneteasy-capture-form', __('Capture payment', 'payneteasy-payment-gateway'), `
 			<form id="payneteasy-capture-fields">
 				<p class="form-field form-field-wide">
 					<label for="payneteasy-capture-amount">${wp.escapeHtml.escapeHTML(__('Amount to capture (full amount by default; enter less for a partial capture):', 'payneteasy-payment-gateway'))}</label>
 					<input type="number" step="0.01" min="0" max="${Number(payneteasy_ajax_var.capture_amount)}" id="payneteasy-capture-amount" value="${Number(payneteasy_ajax_var.capture_amount)}" required>
 				</p>
-			</form>`, __('Capture', 'payneteasy-payment-gateway'), 'pne-capture-footer')
+			</form>`, __('Capture', 'payneteasy-payment-gateway'), 'payneteasy-capture-footer')
 
 		$('#payneteasy-button-capture').on('click', function(event) {
 			event.preventDefault()
-			$(this).WCBackboneModal({ template: 'pne-capture-form' })
+			$(this).WCBackboneModal({ template: 'payneteasy-capture-form' })
 
 			$('#btn-ok').on('click', (event) => {
 				if (!$('#payneteasy-capture-fields')[0].reportValidity()) {
@@ -86,7 +86,7 @@ jQuery($ => {
 		})
 
 		$(document.body).on('wc_backbone_modal_response', (event, target) => {
-			if (target == 'pne-capture-form')
+			if (target == 'payneteasy-capture-form')
 				request('capture', { amount: $('#payneteasy-capture-amount').val() }) })
 	}
 })

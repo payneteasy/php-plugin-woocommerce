@@ -7,31 +7,30 @@
 
 declare(strict_types=1);
 
-namespace WC_Payneteasy;
+namespace Payneteasy\Gateway;
 
 if (!defined('ABSPATH')) exit;
 
-add_filter('heartbeat_received', ['WC_Payneteasy\LogViewer', 'hook_heartbeat_received'], 10, 2);
-add_filter('woocommerce_admin_status_tabs', ['WC_Payneteasy\LogViewer', 'hook_status_tabs']);
-add_action('woocommerce_admin_status_content_pne-log', ['WC_Payneteasy\LogViewer', 'show']);
-add_action('wp_ajax_pne_log_viewer_fetch', ['WC_Payneteasy\LogViewer', 'ajax_fetch']);
-add_action('admin_enqueue_scripts', ['WC_Payneteasy\LogViewer', 'hook_enqueue_admin_scripts']);
+add_filter('heartbeat_received', ['Payneteasy\Gateway\LogViewer', 'hook_heartbeat_received'], 10, 2);
+add_filter('woocommerce_admin_status_tabs', ['Payneteasy\Gateway\LogViewer', 'hook_status_tabs']);
+add_action('woocommerce_admin_status_content_payneteasy-log', ['Payneteasy\Gateway\LogViewer', 'show']);
+add_action('wp_ajax_payneteasy_log_viewer_fetch', ['Payneteasy\Gateway\LogViewer', 'ajax_fetch']);
+add_action('admin_enqueue_scripts', ['Payneteasy\Gateway\LogViewer', 'hook_enqueue_admin_scripts']);
 
 use \Automattic\WooCommerce\Utilities\OrderUtil;
-use Payneteasy\Gateway\Query;
 class LogViewer {
 
-	private const TAB = 'pne-log';
+	private const TAB = 'payneteasy-log';
 	private const ENTRY_START = '/^(\S+) (\w+) (.*)$/';
 	private const PER_PAGE_OPTIONS = [ 10, 25, 50, 100 ];
-	private const OPTION_PER_PAGE = 'pne_log_viewer_per_page';
+	private const OPTION_PER_PAGE = 'payneteasy_log_viewer_per_page';
 
 	public static function hook_heartbeat_received(array $response, array $data): array {
-		if (!isset($data['pne_log_date']) || !current_user_can('manage_woocommerce'))
+		if (!isset($data['payneteasy_log_date']) || !current_user_can('manage_woocommerce'))
 			return $response;
 
-		if (in_array($data['pne_log_date'], self::get_dates(), true))
-			$response['pne_log_counts'] = self::get_counts($data['pne_log_date']);
+		if (in_array($data['payneteasy_log_date'], self::get_dates(), true))
+			$response['payneteasy_log_counts'] = self::get_counts($data['payneteasy_log_date']);
 
 		return $response;
 	}
@@ -45,7 +44,7 @@ class LogViewer {
 
 		wp_enqueue_script('payneteasy-log-viewer', PAYNETEASY_PLUGIN_URL.'assets/js/LogViewer.js', ['jquery', 'heartbeat', 'wp-i18n'], PAYNETEASY_PLUGIN_VERSION, true);
 		wp_set_script_translations('payneteasy-log-viewer', 'payneteasy-payment-gateway');
-		wp_localize_script('payneteasy-log-viewer', 'pneLogViewer', [ 'ajaxUrl' => admin_url('admin-ajax.php?payneteasy_logviewer_poll'), 'nonce' => wp_create_nonce('pne_log_viewer') ]);
+		wp_localize_script('payneteasy-log-viewer', 'payneteasyLogViewer', [ 'ajaxUrl' => admin_url('admin-ajax.php?payneteasy_logviewer_poll'), 'nonce' => wp_create_nonce('payneteasy_log_viewer') ]);
 		wp_enqueue_style('payneteasy-log-viewer', PAYNETEASY_PLUGIN_URL.'assets/css/LogViewer.css', [], PAYNETEASY_PLUGIN_VERSION);
 	}
 
@@ -59,28 +58,28 @@ class LogViewer {
 			return;
 		}
 
-		$date = Query::text('pne_log_date');
+		$date = Query::text('payneteasy_log_date');
 		if (!in_array($date, $dates, true))
 			$date = $dates[0];
-		$per_page = Query::number('pne_log_per_page');
+		$per_page = Query::number('payneteasy_log_per_page');
 		if (!in_array($per_page, self::PER_PAGE_OPTIONS, true))
 			$per_page = self::default_per_page();
-		$page = max(1, Query::number('pne_log_page'));
+		$page = max(1, Query::number('payneteasy_log_page'));
 
 		[ $html, $types, $total ] = self::build_entries($date, $page, $per_page);
 
 		?>
-		<select id="pne-log-date-select">
+		<select id="payneteasy-log-date-select">
 			<?php foreach ($dates as $d) : ?>
 				<option value="<?php echo esc_attr($d); ?>" <?php selected($d, $date); ?>><?php echo esc_html($d); ?></option>
 			<?php endforeach; ?>
 		</select>
-		<button type="button" class="button" id="pne-log-toggle-all"><?php esc_html_e('Expand all', 'payneteasy-payment-gateway'); ?></button>
-		<span id="pne-log-type-filters"><?php echo wp_kses(self::render_type_filters($types), self::allowed_html()); ?></span>
-		<span id="pne-log-page-select-wrap"><?php echo wp_kses(self::render_page_select($page, $per_page, $total), self::allowed_html()); ?></span>
+		<button type="button" class="button" id="payneteasy-log-toggle-all"><?php esc_html_e('Expand all', 'payneteasy-payment-gateway'); ?></button>
+		<span id="payneteasy-log-type-filters"><?php echo wp_kses(self::render_type_filters($types), self::allowed_html()); ?></span>
+		<span id="payneteasy-log-page-select-wrap"><?php echo wp_kses(self::render_page_select($page, $per_page, $total), self::allowed_html()); ?></span>
 		<?php echo wp_kses(self::render_per_page_select($per_page), self::allowed_html()); ?>
 		<br><br>
-		<div id="pne-log"><?php echo wp_kses($html, self::allowed_html()); ?></div>
+		<div id="payneteasy-log"><?php echo wp_kses($html, self::allowed_html()); ?></div>
 		<?php
 	}
 
@@ -96,7 +95,7 @@ class LogViewer {
 	}
 
 	public static function ajax_fetch(): void {
-		check_ajax_referer('pne_log_viewer', 'nonce');
+		check_ajax_referer('payneteasy_log_viewer', 'nonce');
 
 		if (!current_user_can('manage_woocommerce'))
 			wp_die('', '', 403);
@@ -206,7 +205,7 @@ class LogViewer {
 	}
 
 	private static function render_per_page_select(int $per_page): string {
-		return '<select id="pne-log-per-page-select">'
+		return '<select id="payneteasy-log-per-page-select">'
 			.implode('', array_map(fn($n) => '<option value="'.$n.'"'.($n == $per_page ? ' selected' : '').'>'.$n.'</option>', self::PER_PAGE_OPTIONS))
 			.'</select>';
 	}
@@ -215,7 +214,7 @@ class LogViewer {
 		$total_pages = max(1, (int)ceil($total / $per_page));
 		$page = min(max($page, 1), $total_pages);
 
-		return '<select id="pne-log-page-select">'
+		return '<select id="payneteasy-log-page-select">'
 			.implode('', array_map(fn($p) => '<option value="'.$p.'"'.($p == $page ? ' selected' : '').'>'.$p.'</option>', range(1, $total_pages)))
 			.'</select>';
 	}
@@ -225,12 +224,12 @@ class LogViewer {
 
 		foreach ($counts as $type => $count):
 			$is_checked = null === $checked || in_array($type, $checked, true);
-			?><label class="pne-log-type-filter-label<?php echo 'ERROR' == $type ? ' pne-log-is-error' : '' ?>">
-					<input type="checkbox" class="pne-log-type-filter" value="<?php echo esc_attr($type) ?>"<?php echo $is_checked ? ' checked' : '' ?>>
+			?><label class="payneteasy-log-type-filter-label<?php echo 'ERROR' == $type ? ' payneteasy-log-is-error' : '' ?>">
+					<input type="checkbox" class="payneteasy-log-type-filter" value="<?php echo esc_attr($type) ?>"<?php echo $is_checked ? ' checked' : '' ?>>
 						<?php echo esc_html($type) ?>
-						<span class="pne-log-type-count-wrap">
-							<span class="pne-log-type-count" data-type="<?php echo esc_attr($type) ?>"><?php echo (int)$count ?></span>
-							<span class="pne-log-type-delta" data-type="<?php echo esc_attr($type) ?>"></span>
+						<span class="payneteasy-log-type-count-wrap">
+							<span class="payneteasy-log-type-count" data-type="<?php echo esc_attr($type) ?>"><?php echo (int)$count ?></span>
+							<span class="payneteasy-log-type-delta" data-type="<?php echo esc_attr($type) ?>"></span>
 						</span>
 				</label><?php
 		endforeach;

@@ -1,7 +1,7 @@
 (({ registerPaymentMethod }, { createElement: h, useState, useEffect }, { getSetting }) => {
 	const settings = getSetting('paymentMethodData', {}).wc_payneteasy || getSetting('wc_payneteasy_data', {})
 	const { __ } = window.wp.i18n
-	PneCheckout.currentMonth = settings.currentMonth
+	PayneteasyCheckout.currentMonth = settings.currentMonth
 	const label = settings.title || 'PaynetEasy'
 	const icon = settings.icon && h('img', { src: settings.icon, alt: label, style: { maxHeight: '24px', marginRight: '4px' } })
 
@@ -11,14 +11,14 @@
 		: { bg: '#FFF', border: '#50575E', text: '#2B2D2F', label: '#757575', error: '#CC1818' }
 
 	function field(key, fieldLabel, value, onChange, width, inputProps = {}, isBad = false) {
-		const id = 'pne-' + key
+		const id = 'payneteasy-' + key
 		return h('div', { className: 'wc-block-components-text-input' + (value ? ' is-active' : '') + (isBad ? ' has-error' : ''), style: { width, marginTop: 0 } },
 			h('input', Object.assign({ type: 'text', id, value, onChange: e => onChange(e.target.value) }, inputProps)),
 			h('label', { htmlFor: id }, fieldLabel))
 	}
 
 	function selectField(key, fieldLabel, value, onChange, options, width, placeholder, isBad = false) {
-		const id = 'pne-' + key
+		const id = 'payneteasy-' + key
 		return h('div', { style: { width } },
 			h('label', { htmlFor: id, style: { display: 'block', marginBottom: '4px', fontSize: '14px', color: isBad ? colors.error : colors.label } }, fieldLabel),
 			h('select', {
@@ -54,7 +54,7 @@
 				const paymentMethodData = Object.assign(
 					settings.IS_FORM ? {} : { credit_card_number: ccn, card_printed_name: name, expire_month: month, expire_year: year, cvv2: cvv },
 					settings.IS_SSN_REQUIRED ? { ssn } : {})
-				const invalid = PneCheckout.invalid(paymentMethodData)
+				const invalid = PayneteasyCheckout.invalid(paymentMethodData)
 
 				setBad(invalid)
 
@@ -80,7 +80,7 @@
 
 		return h('div', null, description,
 			h('div', { style: { border: '1px solid #DDD', borderRadius: '4px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' } },
-				row(field('credit_card_number', __('Card Number', 'payneteasy-payment-gateway'), ccn, setCcn, '14em', { inputMode: 'numeric', onKeyDown: PneCheckout.onCcnKeyDown, onChange: e => edit('credit_card_number', setCcn)(PneCheckout.onCcnInput(e)) },
+				row(field('credit_card_number', __('Card Number', 'payneteasy-payment-gateway'), ccn, setCcn, '14em', { inputMode: 'numeric', onKeyDown: PayneteasyCheckout.onCcnKeyDown, onChange: e => edit('credit_card_number', setCcn)(PayneteasyCheckout.onCcnInput(e)) },
 						bad.includes('credit_card_number')),
 					field('cvv2', __('CVC', 'payneteasy-payment-gateway'), cvv, edit('cvv2', setCvv), '5em', {
 						type: 'password',

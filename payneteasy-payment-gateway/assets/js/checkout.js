@@ -1,6 +1,6 @@
-window.PneCheckout = {
+window.PayneteasyCheckout = {
 	checks: {
-		credit_card_number: { test: v => /^\d{13,19}$/.test(v = v.replace(/[ -]/g, '')) && PneCheckout.luhnValid(v) },
+		credit_card_number: { test: v => /^\d{13,19}$/.test(v = v.replace(/[ -]/g, '')) && PayneteasyCheckout.luhnValid(v) },
 		card_printed_name: /^\s*\p{L}[\p{L}\p{M} .’'-]{0,99}$/u,
 		expire_month: /^(?:0[1-9]|1[0-2])$/,
 		expire_year: /^20\d\d$/,
@@ -25,7 +25,7 @@ window.PneCheckout = {
 	formatCcn: value => value.replace(/\D+/g, '').slice(0, 19).replace(/(\d{4})(?=\d)/g, '$1 '),
 
 	expired(month, year) {
-		const current = this.currentMonth || window.pneCheckoutSettings?.currentMonth
+		const current = this.currentMonth || window.payneteasyCheckoutSettings?.currentMonth
 		return current ? Number(year) * 100 + Number(month) < Number(current) : false
 	},
 
@@ -80,4 +80,4 @@ window.PneCheckout = {
 		submit.forEach(([target, event, selector]) => jQuery(target).on(event, selector, () => this.validate(document.querySelector(box), row, invalid)))
 	} }
 
-window.pneCheckoutSettings && jQuery(() => PneCheckout.init(pneCheckoutSettings))
+window.payneteasyCheckoutSettings && jQuery(() => PayneteasyCheckout.init(payneteasyCheckoutSettings))

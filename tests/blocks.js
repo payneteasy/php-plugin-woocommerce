@@ -33,7 +33,7 @@ async function check(form, cpf) {
     vm.runInContext(source('blocks.js'), context)
     assert.equal(payment.name, 'wc_payneteasy')
     assert.equal(payment.canMakePayment(), true)
-    const validate = values => Array.from(context.PneCheckout.invalid(values))
+    const validate = values => Array.from(context.PayneteasyCheckout.invalid(values))
     for (const number of ['', '0'.repeat(13), '0'.repeat(16), '0'.repeat(19)])
         assert.deepEqual(validate({ credit_card_number: number }), ['credit_card_number'])
     assert.deepEqual(validate({ expire_month: '11', expire_year: '2026' }), ['expire_month', 'expire_year'])
@@ -48,8 +48,8 @@ async function check(form, cpf) {
     function fill(node) {
         if (!node || !node.children) return
         const id = node.props?.id
-        if (id === 'pne-cvv2' || id === 'pne-ssn')
-            node.props.onChange({ target: { value: id === 'pne-cvv2' ? '123' : '12345678901' } })
+        if (id === 'payneteasy-cvv2' || id === 'payneteasy-ssn')
+            node.props.onChange({ target: { value: id === 'payneteasy-cvv2' ? '123' : '12345678901' } })
         node.children.forEach(fill)
     }
     fill(tree)

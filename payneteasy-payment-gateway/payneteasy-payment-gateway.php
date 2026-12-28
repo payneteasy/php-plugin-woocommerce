@@ -3,7 +3,7 @@
  * Plugin Name: PaynetEasy Payment Gateway
  * Plugin URI: https://github.com/payneteasy/php-plugin-woocommerce
  * Description: Accept card payments through PaynetEasy in WooCommerce using a hosted payment form or direct checkout.
- * Version: 2.0.1
+ * Version: 2.0.2
  * Author: PaynetEasy
  * Author URI: https://payneteasy.com/
  * Text Domain: payneteasy-payment-gateway
@@ -20,16 +20,25 @@ declare(strict_types=1);
 
 if (!defined('ABSPATH')) exit;
 
+/**
+ * Notices about the plugin itself are shown on the Plugins screen only, to users who manage plugins.
+ */
+function payneteasy_on_plugins_screen(): bool {
+	$screen = function_exists('get_current_screen') ? get_current_screen() : null;
+	return $screen && in_array($screen->id, ['plugins', 'plugins-network'], true) && current_user_can('activate_plugins');
+}
+
 // Only one gateway may handle the existing wc_payneteasy callbacks and settings.
 if (in_array('wc-payneteasy/wc-payneteasy.php', (array)get_option('active_plugins'), true)
 	|| (is_multisite() && isset(get_site_option('active_sitewide_plugins')['wc-payneteasy/wc-payneteasy.php']))) {
 	add_action('admin_notices', static function () {
-		echo '<div class="notice notice-warning"><p>'.esc_html__('Deactivate the legacy wc-payneteasy plugin to enable PaynetEasy Payment Gateway 2.', 'payneteasy-payment-gateway').'</p></div>';
+		if (payneteasy_on_plugins_screen())
+			echo '<div class="notice notice-warning"><p>'.esc_html__('Deactivate the legacy wc-payneteasy plugin to enable PaynetEasy Payment Gateway 2.', 'payneteasy-payment-gateway').'</p></div>';
 	});
 	return;
 }
 
-define('PAYNETEASY_PLUGIN_CLASS', 'WC_Payneteasy');
+define('PAYNETEASY_PLUGIN_CLASS', 'Payneteasy_Gateway');
 define('PAYNETEASY_PLUGIN_VERSION', get_file_data(__FILE__, ['version' => 'Version'])['version']);
 define('PAYNETEASY_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('PAYNETEASY_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -67,7 +76,7 @@ add_action('before_woocommerce_init', function(): void {
 function payneteasy_init_gateway(): void {
 	if (!class_exists('WC_Payment_Gateway')) {
 		add_action('admin_notices', static function () {
-			if (current_user_can('activate_plugins'))
+			if (payneteasy_on_plugins_screen())
 				echo '<div class="notice notice-warning"><p>'.esc_html__('PaynetEasy requires WooCommerce. Please install and activate it.', 'payneteasy-payment-gateway').'</p></div>';
 		});
 		return;
@@ -78,30 +87,30 @@ function payneteasy_init_gateway(): void {
 	add_filter('woocommerce_payment_gateways', fn(array $methods) => array_merge($methods, [PAYNETEASY_PLUGIN_CLASS]));
 
 	add_filter('plugin_action_links_'.PAYNETEASY_PLUGIN_BASENAME, [PAYNETEASY_PLUGIN_CLASS, 'hook_plugin_action_links']);
-	add_filter('wc_order_statuses', ['WC_Payneteasy_OrderStatusExpander', 'hook_order_statuses']);
-	add_filter('woocommerce_register_shop_order_post_statuses', ['WC_Payneteasy_OrderStatusExpander', 'hook_register_custom_statuses']);
-	add_filter('woocommerce_order_is_paid_statuses', ['WC_Payneteasy_OrderStatusExpander', 'hook_paid_statuses']);
-	add_filter('woocommerce_valid_order_statuses_for_payment_complete', ['WC_Payneteasy_OrderStatusExpander', 'hook_payment_complete_from'], 10, 2);
-	add_filter('woocommerce_payment_complete_order_status', ['WC_Payneteasy_OrderStatusExpander', 'hook_payment_complete_to'], 10, 3);
+	add_filter('wc_order_statuses', ['Payneteasy_OrderStatusExpander', 'hook_order_statuses']);
+	add_filter('woocommerce_register_shop_order_post_statuses', ['Payneteasy_OrderStatusExpander', 'hook_register_custom_statuses']);
+	add_filter('woocommerce_order_is_paid_statuses', ['Payneteasy_OrderStatusExpander', 'hook_paid_statuses']);
+	add_filter('woocommerce_valid_order_statuses_for_payment_complete', ['Payneteasy_OrderStatusExpander', 'hook_payment_complete_from'], 10, 2);
+	add_filter('woocommerce_payment_complete_order_status', ['Payneteasy_OrderStatusExpander', 'hook_payment_complete_to'], 10, 3);
 	add_action('woocommerce_order_status_paid', 'wc_downloadable_product_permissions');
 
 	foreach (explode(' ', 'pending on-hold failed authorized') as $from)
-		add_action("woocommerce_order_status_{$from}_to_paid", ['WC_Payneteasy_OrderStatusExpander', 'hook_email_paid'], 10, 2);
+		add_action("woocommerce_order_status_{$from}_to_paid", ['Payneteasy_OrderStatusExpander', 'hook_email_paid'], 10, 2);
 
 	if (is_admin()) {
 		require_once __DIR__.'/WC_Payneteasy/LogViewer.php';
 	}
 
-	class WC_Payneteasy_LockException extends \Exception {}
+	class Payneteasy_LockException extends \Exception {}
 	# The gateway status answer does not name this order and payment
-	class WC_Payneteasy_StatusMismatch extends \Exception {}
+	class Payneteasy_StatusMismatch extends \Exception {}
 	# A card sale request that left and got no usable answer
-	class WC_Payneteasy_UnknownResult extends \Exception {}
+	class Payneteasy_UnknownResult extends \Exception {}
 
 	// An order whose card sale has no known result yet is not cancelled for an unpaid hold of stock
 	add_filter('woocommerce_cancel_unpaid_order', [PAYNETEASY_PLUGIN_CLASS, 'hook_keep_unknown_order'], 10, 2);
 
-	class WC_Payneteasy extends WC_Payment_Gateway {
+	class Payneteasy_Gateway extends WC_Payment_Gateway {
 		private $Api, $Cfg, $OrderStatus;
 		private bool $sale_answered = false, $sale_saved = false;
 		private string $sale_id = '';
@@ -127,8 +136,8 @@ function payneteasy_init_gateway(): void {
 
 			$this->Api = new PneApi($this->Cfg = $this->init_config());
 
-			$this->OrderStatus = new WC_Payneteasy_OrderStatusHandler();
-			$this->form_fields = WC_Payneteasy_SettingsForm::init($this->Cfg);
+			$this->OrderStatus = new Payneteasy_OrderStatusHandler();
+			$this->form_fields = Payneteasy_SettingsForm::init($this->Cfg);
 
 			add_action("woocommerce_update_options_payment_gateways_{$this->id}", [$this, 'process_admin_options']);
 			add_action('admin_enqueue_scripts', [$this, 'hook_enqueue_admin_scripts']);
@@ -160,7 +169,7 @@ function payneteasy_init_gateway(): void {
 			if ('woocommerce_page_wc-settings' === $hook && $current_section === $this->id) {
 				wp_enqueue_script('payneteasy_admin_settings', PAYNETEASY_PLUGIN_URL.'assets/js/admin_settings.js', ['jquery','wp-i18n'], PAYNETEASY_PLUGIN_VERSION, true);
 				wp_set_script_translations('payneteasy_admin_settings', 'payneteasy-payment-gateway');
-				wp_localize_script('payneteasy_admin_settings', 'pneAdminSettings', [ 'field_prefix' => 'woocommerce_wc_payneteasy_' ]);
+				wp_localize_script('payneteasy_admin_settings', 'payneteasyAdminSettings', [ 'field_prefix' => 'woocommerce_wc_payneteasy_' ]);
 				wp_enqueue_style('payneteasy_admin_settings', PAYNETEASY_PLUGIN_URL.'assets/css/admin_settings.css', [], PAYNETEASY_PLUGIN_VERSION);
 			}
 
@@ -196,7 +205,7 @@ function payneteasy_init_gateway(): void {
 			if (is_checkout()) {
 				wp_enqueue_style('payneteasy-checkout', PAYNETEASY_PLUGIN_URL.'assets/css/checkout.css', [], PAYNETEASY_PLUGIN_VERSION);
 				wp_enqueue_script('payneteasy-checkout', PAYNETEASY_PLUGIN_URL.'assets/js/checkout.js', ['jquery'], PAYNETEASY_PLUGIN_VERSION, true);
-				wp_localize_script('payneteasy-checkout', 'pneCheckoutSettings', [
+				wp_localize_script('payneteasy-checkout', 'payneteasyCheckoutSettings', [
 					'currentMonth' => wp_date('Ym'),
 					'box' => "#wc-{$this->id}-cc-form",
 					'row' => '.form-row',
@@ -304,7 +313,7 @@ function payneteasy_init_gateway(): void {
 				// At most one gateway status request per order in STATUS_WINDOW_MS for the wait page. Inside the
 				// window the order is answered as it is: a waiting order gets the wait page, any other the order page.
 				// The window is claimed under the order lock before the request; a failed request also counts.
-				$window = 'pne_o_'.$order_id;
+				$window = 'payneteasy_o_'.$order_id;
 				$now = (int)round(microtime(true) * 1000);
 				$asked = get_transient($window);
 				if (is_numeric($asked) && $now - (int)$asked >= 0 && $now - (int)$asked < self::STATUS_WINDOW_MS) {
@@ -333,7 +342,7 @@ function payneteasy_init_gateway(): void {
 
 				// A bad request (wrong key, unknown order) is not a server error
 				wp_die(esc_html(__('The payment status could not be checked now. Please try again in a minute.', 'payneteasy-payment-gateway')), '',
-					[ 'response' => !($e instanceof \Exception) || $e instanceof PneException || $e instanceof WC_Payneteasy_LockException ? 200 : 400 ]);
+					[ 'response' => !($e instanceof \Exception) || $e instanceof PneException || $e instanceof Payneteasy_LockException ? 200 : 400 ]);
 			}
 		}
 
@@ -369,7 +378,7 @@ function payneteasy_init_gateway(): void {
 				// even when this run ends with an error (the gateway repeats a notification later than that).
 				// The signature does not cover the type: a known type is part of the key (a capture after a preauth
 				// with the same status is another notification), any other type shares one key
-				$window = 'pne_n_'.md5((in_array($type, self::NOTIFICATION_TYPES, true) ? $type : '').'|'.$in['control']);
+				$window = 'payneteasy_n_'.md5((in_array($type, self::NOTIFICATION_TYPES, true) ? $type : '').'|'.$in['control']);
 				$now = (int)round(microtime(true) * 1000);
 				$seen = get_transient($window);
 				if (is_numeric($seen) && $now - (int)$seen >= 0 && $now - (int)$seen < self::STATUS_WINDOW_MS) {
@@ -452,7 +461,7 @@ function payneteasy_init_gateway(): void {
 			catch (\Throwable $e) {
 				if ($e instanceof PneTransportException || !($e instanceof \Exception))
 					status_header(500); # the gateway repeats the notification
-				elseif ($e instanceof WC_Payneteasy_LockException || $e instanceof WC_Payneteasy_StatusMismatch)
+				elseif ($e instanceof Payneteasy_LockException || $e instanceof Payneteasy_StatusMismatch)
 					status_header(503); # the gateway repeats the notification (the status answer did not name this payment)
 				elseif ($e instanceof PneException) {
 					// The gateway did not give the status now: the notification is repeated
@@ -576,7 +585,7 @@ function payneteasy_init_gateway(): void {
 		}
 
 		public function payment_fields(): void
-			{ WC_Payneteasy_CheckoutForm::show($this->id, $this->description, $this->Cfg); }
+			{ Payneteasy_CheckoutForm::show($this->id, $this->description, $this->Cfg); }
 
 		public function validate_fields(): bool {
 			$errors = Checkout::errors($this->Cfg, $this->get_post_data());
@@ -592,7 +601,7 @@ function payneteasy_init_gateway(): void {
 			$attrs['autocomplete'] = 'new-password'; # not a sign-in form: the browser must not fill in a saved password
 			if ('' !== trim((string)$this->get_option($key))) {
 				unset($attrs['required']);
-				$attrs['data-pne-stored'] = '1';
+				$attrs['data-payneteasy-stored'] = '1';
 			}
 			$data['custom_attributes'] = $attrs;
 
@@ -689,7 +698,7 @@ function payneteasy_init_gateway(): void {
 							$this->order_exception_note($O, $e);
 						// A transaction id of an order of an older version that the gateway does not know as a payment of
 						// this order may be of another payment method: the merchant is told once how to free the order
-						if ($legacy && $e instanceof WC_Payneteasy_StatusMismatch) {
+						if ($legacy && $e instanceof Payneteasy_StatusMismatch) {
 							if ($O->get_meta('_payneteasy_legacy_noted') !== $attempt) {
 								/* translators: %s: transaction ID. */
 								$O->add_order_note(sprintf(__('No new payment was started: the transaction id %s of this order is not a PaynetEasy payment of this order. If it belongs to another payment method and the order is not paid, remove the transaction id of the order to allow a PaynetEasy payment.', 'payneteasy-payment-gateway'), $attempt));
@@ -752,7 +761,7 @@ function payneteasy_init_gateway(): void {
 
 				return [ 'result' => 'success', 'redirect' => $sale['redirect-url'] ?? $this->return_url($O) ];
 			}
-			catch (WC_Payneteasy_LockException $e) {
+			catch (Payneteasy_LockException $e) {
 				// Another request works with the order: nothing is changed here
 				return $this->payment_failure(__('The payment status could not be checked now. Please try again in a minute.', 'payneteasy-payment-gateway'));
 			}
@@ -770,7 +779,7 @@ function payneteasy_init_gateway(): void {
 				// The card sale was sent and got no answer (or no usable one, or the shop failed after the answer before
 				// the attempt was saved): the card may have been charged. A saved attempt is checked as usual by its id.
 				if (!$this->Cfg->IS_FORM && (($e instanceof PneTransportException && $e->request_left)
-						|| $e instanceof WC_Payneteasy_UnknownResult || ($this->sale_answered && !$this->sale_saved))) {
+						|| $e instanceof Payneteasy_UnknownResult || ($this->sale_answered && !$this->sale_saved))) {
 					// The gateway named the sale but the order was not saved: the attempt is saved again and checked
 					// by its id later; only a sale without a known id gets the "unknown" mark
 					if ($this->sale_id === '' || (string)$O->get_meta('_payneteasy_attempt') !== $this->sale_id)
@@ -967,7 +976,7 @@ function payneteasy_init_gateway(): void {
 			}
 			catch (\Throwable $e) {
 				if ($keep_status === '') {
-					if (!($e instanceof PneException) && !($e instanceof WC_Payneteasy_LockException)) {
+					if (!($e instanceof PneException) && !($e instanceof Payneteasy_LockException)) {
 						PneApi::log_error('capture '.$O->get_id().': '.get_class($e));
 						/* translators: %s: what went wrong. */
 						$O->add_order_note(sprintf(__('The capture could not be completed, check the payment: %s.', 'payneteasy-payment-gateway'), self::error_text($e)));
@@ -981,7 +990,7 @@ function payneteasy_init_gateway(): void {
 					$this->order_exception_note($O, $e);
 
 				try {
-					$Pr = $e instanceof WC_Payneteasy_LockException ? null : $this->check_PaymentStatus($O);
+					$Pr = $e instanceof Payneteasy_LockException ? null : $this->check_PaymentStatus($O);
 				}
 				catch (\Throwable $ignored) {
 					$Pr = null;
@@ -1029,11 +1038,11 @@ function payneteasy_init_gateway(): void {
 			if (!ctype_digit($order_id = (string)$order_id))
 				return; # order() reports the invalid id
 
-			$name = 'pne_'.md5(DB_NAME.$wpdb->prefix.(int)$order_id); # lock names are server-wide
+			$name = 'payneteasy_'.md5(DB_NAME.$wpdb->prefix.(int)$order_id); # lock names are server-wide
 
 			// A connection-scoped mutex cannot use the object cache. Acquire and release on this connection.
 			if ('1' !== (string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $name, self::LOCK_TIMEOUT)))
-				throw new WC_Payneteasy_LockException('Order is busy.');
+				throw new Payneteasy_LockException('Order is busy.');
 
 			// Register before clearing caches so failures and early exits also release the mutex.
 			register_shutdown_function(fn() => $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name)));
@@ -1159,7 +1168,7 @@ function payneteasy_init_gateway(): void {
 
 			// A card sale answer without a gateway id: the sale may have been made, its result is not known
 			if (!preg_match('/^[1-9][0-9]{0,18}$/D', trim((string)($response['paynet-order-id'] ?? ''))))
-				throw new WC_Payneteasy_UnknownResult('The answer to the card sale has no gateway id');
+				throw new Payneteasy_UnknownResult('The answer to the card sale has no gateway id');
 
 			$this->sale_id = trim((string)$response['paynet-order-id']);
 			$O->set_transaction_id($response['paynet-order-id']);
@@ -1185,7 +1194,7 @@ function payneteasy_init_gateway(): void {
 			// order and this payment is used, otherwise the order is not changed
 			if (trim((string)($response['merchant-order-id'] ?? '')) !== (string)$O->get_id()
 					|| trim((string)($response['paynet-order-id'] ?? '')) !== $paynet_id)
-				throw new WC_Payneteasy_StatusMismatch('Gateway status does not match the order.');
+				throw new Payneteasy_StatusMismatch('Gateway status does not match the order.');
 
 			// A partial status response must not be interpreted as a declined payment.
 			$refused = in_array($response['status'] ?? '', ['error', 'declined', 'filtered'], true);
@@ -1207,9 +1216,9 @@ function payneteasy_init_gateway(): void {
 					/* translators: %d: gateway error code. */
 					? sprintf(__('refused by the gateway, code %d', 'payneteasy-payment-gateway'), $e->getCode())
 					: __('the request was not completed, see the PaynetEasy log', 'payneteasy-payment-gateway');
-			if ($e instanceof WC_Payneteasy_StatusMismatch)
+			if ($e instanceof Payneteasy_StatusMismatch)
 				return __('the gateway answer does not match this order', 'payneteasy-payment-gateway');
-			if ($e instanceof WC_Payneteasy_LockException)
+			if ($e instanceof Payneteasy_LockException)
 				return __('another operation on this order is in progress', 'payneteasy-payment-gateway');
 
 			return __('internal error, see the PaynetEasy log', 'payneteasy-payment-gateway');
@@ -1250,7 +1259,7 @@ function payneteasy_init_gateway(): void {
 			{ set_transient('payneteasy_notice_'.get_current_user_id(), $message, MINUTE_IN_SECONDS); }
 	}
 
-	class WC_Payneteasy_SettingsForm {
+	class Payneteasy_SettingsForm {
 		public static function init(PneConfig $Cfg): array {
 			$endpointid_label = $Cfg->IS_MULTICURR ? __('Endpoint Group ID', 'payneteasy-payment-gateway') : __('Endpoint ID', 'payneteasy-payment-gateway');
 
@@ -1262,16 +1271,16 @@ function payneteasy_init_gateway(): void {
 				[ 'IS_MULTICURR?', __('Multiple currencies', 'payneteasy-payment-gateway'), [ __('Single currency mode', 'payneteasy-payment-gateway'), __('Multicurrency mode', 'payneteasy-payment-gateway') ], __('Support multiple currencies', 'payneteasy-payment-gateway') ],
 				[ 'SANDBOX_URL*', __('Gateway url (SANDBOX)', 'payneteasy-payment-gateway'), __('Sandbox\'s API URL, e.g. https://sandbox.payneteasy.com/paynet', 'payneteasy-payment-gateway'), null, __('Enter sandbox url', 'payneteasy-payment-gateway') ],
 				[ 'SANDBOX_END_POINT*',
-					[ '<span class="pne-is-multi pne-endpointid-label">%s</span>', $endpointid_label ],
+					[ '<span class="payneteasy-is-multi payneteasy-endpointid-label">%s</span>', $endpointid_label ],
 					/* translators: %s: endpoint label. */
-					[ '<span class="pne-endpointid-label">%s</span>', sprintf(__("Sandbox's %s is required to call the API", 'payneteasy-payment-gateway'), $endpointid_label) ], null, __('Enter sandbox Endpoint ID or Endpoint Group ID', 'payneteasy-payment-gateway') ],
+					[ '<span class="payneteasy-endpointid-label">%s</span>', sprintf(__("Sandbox's %s is required to call the API", 'payneteasy-payment-gateway'), $endpointid_label) ], null, __('Enter sandbox Endpoint ID or Endpoint Group ID', 'payneteasy-payment-gateway') ],
 				[ 'SANDBOX_LOGIN*', __('Login', 'payneteasy-payment-gateway'), __('Sandbox\'s Login is required to call the API', 'payneteasy-payment-gateway'), null, __('Enter sandbox Login', 'payneteasy-payment-gateway') ],
 				[ 'SANDBOX_CONTROL_KEY*', __('Control key', 'payneteasy-payment-gateway'), __('Sandbox\'s Control key is required to call the API', 'payneteasy-payment-gateway'), null, __('Enter sandbox Control key', 'payneteasy-payment-gateway') ],
 				[ 'LIVE_URL*', __('Gateway url (LIVE)', 'payneteasy-payment-gateway'), __('Merchant\'s API URL, e.g. https://gate.payneteasy.com/paynet', 'payneteasy-payment-gateway'), null, __('Enter live url', 'payneteasy-payment-gateway') ],
 				[ 'LIVE_END_POINT*',
-					[ '<span class="pne-is-multi pne-endpointid-label">%s</span>', $endpointid_label ],
+					[ '<span class="payneteasy-is-multi payneteasy-endpointid-label">%s</span>', $endpointid_label ],
 					/* translators: %s: endpoint label. */
-					[ '<span class="pne-endpointid-label">%s</span>', sprintf(__("Merchant's %s is required to call the API", 'payneteasy-payment-gateway'), $endpointid_label) ], null, __('Enter live Endpoint ID or Endpoint Group ID', 'payneteasy-payment-gateway') ],
+					[ '<span class="payneteasy-endpointid-label">%s</span>', sprintf(__("Merchant's %s is required to call the API", 'payneteasy-payment-gateway'), $endpointid_label) ], null, __('Enter live Endpoint ID or Endpoint Group ID', 'payneteasy-payment-gateway') ],
 				[ 'LIVE_LOGIN*', __('Login', 'payneteasy-payment-gateway'), __('Merchant\'s Login is required to call the API', 'payneteasy-payment-gateway'), null, __('Enter live Login', 'payneteasy-payment-gateway') ],
 				[ 'LIVE_CONTROL_KEY*', __('Control key', 'payneteasy-payment-gateway'), __('Merchant\'s Control key is required to call the API', 'payneteasy-payment-gateway'), null, __('Enter live Control key', 'payneteasy-payment-gateway') ],
 				[ 'IS_FORM?', __('Integration method', 'payneteasy-payment-gateway'), [ __('Direct mode', 'payneteasy-payment-gateway'), __('Form mode', 'payneteasy-payment-gateway') ], __('Enable form mode', 'payneteasy-payment-gateway') ],
@@ -1280,7 +1289,7 @@ function payneteasy_init_gateway(): void {
 				[ 'IS_SSN_REQUIRED?', __('Require CPF', 'payneteasy-payment-gateway'), [ __('CPF is not required', 'payneteasy-payment-gateway'), __('Show CPF input field at checkout page', 'payneteasy-payment-gateway') ], __('Require Document Number (CPF)', 'payneteasy-payment-gateway'), null, 'notify_url' ],
 				[ 'notify_url', __('Notify url', 'payneteasy-payment-gateway'), __('Notify gate url', 'payneteasy-payment-gateway'), null, __('Enter notify gate url', 'payneteasy-payment-gateway') ],
 				[ 'maintenance' ],
-				[ 'delete_data_on_uninstall?', __('Remove data on uninstall', 'payneteasy-payment-gateway'), __('Requires define(\'WC_PAYNETEASY_UNINSTALL_DATA\', true) in wp-config.php', 'payneteasy-payment-gateway'), __('Delete plugin settings and logs', 'payneteasy-payment-gateway') ] ];
+				[ 'delete_data_on_uninstall?', __('Remove data on uninstall', 'payneteasy-payment-gateway'), __('Requires define(\'PAYNETEASY_UNINSTALL_DATA\', true) in wp-config.php', 'payneteasy-payment-gateway'), __('Delete plugin settings and logs', 'payneteasy-payment-gateway') ] ];
 
 			return array_reduce(array_map(fn(array $def) => self::form_field($Cfg, $def), $form_fields), 'array_merge', []);
 		}
@@ -1296,18 +1305,18 @@ function payneteasy_init_gateway(): void {
 				if (!('_CONTROL_KEY' === substr($key, -12) && '' !== trim((string)$Cfg->$key)))
 					$field['custom_attributes'] = [ 'required' => 'required' ];
 				else
-					$field['custom_attributes'] = [ 'data-pne-stored' => '1' ];
+					$field['custom_attributes'] = [ 'data-payneteasy-stored' => '1' ];
 			}
 			elseif (isset($dependant))
 				$field['custom_attributes'] = [ 'data-toggle-dependant' => $dependant ];
 
 			if (count($def) == 1)
-				[ $type, $title, $field['class'] ] = [ 'title', __('Maintenance', 'payneteasy-payment-gateway'), 'pne-section-title' ];
+				[ $type, $title, $field['class'] ] = [ 'title', __('Maintenance', 'payneteasy-payment-gateway'), 'payneteasy-section-title' ];
 			elseif ('?' == substr($key, -1)) {
 				[ $type, $key, $field['default'] ] = [ 'checkbox', chop($key, '?'), 'no' ];
 				if (is_array($descr)) {
 					[ $off, $on ] = $Cfg->$key ? [ ' hidden', '' ] : [ '', ' hidden' ];
-					$descr = [ "<span{$off} id=\"pne-{$key}-desc-off\">%s</span><span{$on} id=\"pne-{$key}-desc-on\">%s</span>", ...$descr ];
+					$descr = [ "<span{$off} id=\"payneteasy-{$key}-desc-off\">%s</span><span{$on} id=\"payneteasy-{$key}-desc-on\">%s</span>", ...$descr ];
 				}
 				elseif (!isset($label))
 					[ $label, $descr ] = [ $descr, null ];
@@ -1333,7 +1342,7 @@ function payneteasy_init_gateway(): void {
 		}
 	}
 
-	class WC_Payneteasy_CheckoutForm {
+	class Payneteasy_CheckoutForm {
 		private static function labels(): array {
 			return [
 				'credit_card_number' => __('Card Number', 'payneteasy-payment-gateway'),
@@ -1353,7 +1362,7 @@ function payneteasy_init_gateway(): void {
 
 			[ $cc, $year, $mon, $name ] = $Cfg->IS_LIVE
 				? [ '', '', '', '' ]
-				: WC_Payneteasy::test_card();
+				: Payneteasy_Gateway::test_card();
 
 			if ($Cfg->IS_FORM) {
 				if ($Cfg->IS_SSN_REQUIRED)
@@ -1404,7 +1413,7 @@ function payneteasy_init_gateway(): void {
 		}
 	}
 
-	class WC_Payneteasy_OrderStatusExpander {
+	class Payneteasy_OrderStatusExpander {
 		private static function statuses(): array {
 			return [
 				'wc-chargeback' => [
@@ -1460,7 +1469,7 @@ function payneteasy_init_gateway(): void {
 		}
 	}
 
-	class WC_Payneteasy_OrderStatusHandler {
+	class Payneteasy_OrderStatusHandler {
 		private array $_status_map;
 
 		function __construct() {
@@ -1778,13 +1787,16 @@ function payneteasy_uninstall_gateway(): void {
 	// The 1.x installation shares these options, including while deactivated for migration.
 	if (!defined('PAYNETEASY_PLUGIN_ID') || is_file(WP_PLUGIN_DIR.'/wc-payneteasy/wc-payneteasy.php'))
 		return;
-	// Options of the plugin itself (not the settings): removed always
+	// Options of the plugin itself (not the settings): removed always, also the names that
+	// version 1 and versions up to 2.0.1 used
+	delete_option('payneteasy_log_viewer_per_page');
 	delete_option('pne_admin_notice_info');
 	delete_option('pne_log_viewer_per_page');
 	delete_transient('pne_update_info');
 	delete_transient('payneteasy/php-plugin-woocommerce'); # the cache of the self updater
 
-	if ('yes' == (get_option('woocommerce_wc_payneteasy_settings')['delete_data_on_uninstall'] ?? '') && defined('WC_PAYNETEASY_UNINSTALL_DATA') && true === WC_PAYNETEASY_UNINSTALL_DATA) {
+	if ('yes' == (get_option('woocommerce_wc_payneteasy_settings')['delete_data_on_uninstall'] ?? '') && ((defined('PAYNETEASY_UNINSTALL_DATA') && true === PAYNETEASY_UNINSTALL_DATA)
+			|| (defined('WC_PAYNETEASY_UNINSTALL_DATA') && true === WC_PAYNETEASY_UNINSTALL_DATA))) { # the name of version 1 is still accepted
 		// The log files of the plugin: their names start with its id (the suffix depends on the WooCommerce version)
 		if (defined('WC_LOG_DIR') && is_dir(WC_LOG_DIR))
 			foreach ((scandir(WC_LOG_DIR) ?: []) as $f)
@@ -1796,10 +1808,10 @@ function payneteasy_uninstall_gateway(): void {
 }
 
 function payneteasy_register_blocks(): void {
-	if (!class_exists('Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType') || class_exists('WC_Payneteasy_Blocks_Support'))
+	if (!class_exists('Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType') || class_exists('Payneteasy_Blocks_Support'))
 		return;
 
-	final class WC_Payneteasy_Blocks_Support extends \Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType {
+	final class Payneteasy_Blocks_Support extends \Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType {
 		protected $name = PAYNETEASY_PLUGIN_ID;
 
 		public function initialize(): void
@@ -1813,9 +1825,9 @@ function payneteasy_register_blocks(): void {
 
 		public function get_payment_method_script_handles(): array {
 			wp_register_script('payneteasy-checkout', PAYNETEASY_PLUGIN_URL.'assets/js/checkout.js', ['jquery'], PAYNETEASY_PLUGIN_VERSION, true);
-			wp_register_script('wc-payneteasy-blocks', PAYNETEASY_PLUGIN_URL.'assets/js/blocks.js', ['wc-blocks-registry', 'wc-settings', 'wp-element', 'wp-i18n', 'payneteasy-checkout'], PAYNETEASY_PLUGIN_VERSION, true);
-			wp_set_script_translations('wc-payneteasy-blocks', 'payneteasy-payment-gateway');
-			return ['wc-payneteasy-blocks'];
+			wp_register_script('payneteasy-blocks', PAYNETEASY_PLUGIN_URL.'assets/js/blocks.js', ['wc-blocks-registry', 'wc-settings', 'wp-element', 'wp-i18n', 'payneteasy-checkout'], PAYNETEASY_PLUGIN_VERSION, true);
+			wp_set_script_translations('payneteasy-blocks', 'payneteasy-payment-gateway');
+			return ['payneteasy-blocks'];
 		}
 
 		public function get_payment_method_data(): array {
@@ -1828,9 +1840,9 @@ function payneteasy_register_blocks(): void {
 				'IS_SSN_REQUIRED' => $this->get_setting('IS_SSN_REQUIRED') == 'yes',
 				'currentMonth' => wp_date('Ym'),
 				'available' => $this->is_active(),
-				'testCard' => $this->get_setting('IS_LIVE') === 'yes' || $this->get_setting('IS_FORM') === 'yes' ? null : WC_Payneteasy::test_card('as hash') ];
+				'testCard' => $this->get_setting('IS_LIVE') === 'yes' || $this->get_setting('IS_FORM') === 'yes' ? null : Payneteasy_Gateway::test_card('as hash') ];
 		}
 	}
 
-	add_action('woocommerce_blocks_payment_method_type_registration', fn($registry) => $registry->register(new WC_Payneteasy_Blocks_Support()));
+	add_action('woocommerce_blocks_payment_method_type_registration', fn($registry) => $registry->register(new Payneteasy_Blocks_Support()));
 }

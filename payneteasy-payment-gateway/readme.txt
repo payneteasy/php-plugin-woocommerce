@@ -4,15 +4,15 @@ Tags: payments, payment gateway, credit cards, woocommerce
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.0.1
+Stable tag: 2.0.2
 License: MIT
 License URI: https://opensource.org/license/mit
 
-Accept credit card payments through PaynetEasy with a hosted payment form or direct card entry in WooCommerce.
+For merchants of PaynetEasy-based payment providers: card payments in WooCommerce via the PaynetEasy platform, by payment form or direct card entry.
 
 == Description ==
 
-PaynetEasy Payment Gateway integrates WooCommerce with PaynetEasy for classic and block checkout. Take a payment at checkout or authorize first and capture later. The gateway supports payment status checks and refunds from WooCommerce.
+This plugin is for stores whose payment provider runs on the PaynetEasy payment platform: it connects WooCommerce to the provider's PaynetEasy endpoint for classic and block checkout. Take a payment at checkout or authorize first and capture later. The gateway supports payment status checks and refunds from WooCommerce.
 
 You need WooCommerce, a merchant account and an endpoint configured by your payment provider. Contact [PaynetEasy](https://payneteasy.com/) for access. Availability, processing fees, supported currencies and authentication options depend on your merchant agreement.
 
@@ -56,6 +56,11 @@ Open WooCommerce > Status > Logs under wc_payneteasy. If the gateway refused the
 Check the order notes and merchant account before retrying. Keep the return and webhook routes reachable and excluded from page caches. Technical logs are available in WooCommerce > Status > Logs under wc_payneteasy.
 
 == Changelog ==
+
+= 2.0.2 =
+* Unique prefixes for the plugin's classes, options, scripts and page elements.
+* Notices about the plugin are shown on the Plugins screen only.
+* The constant that allows removing data on uninstall is now PAYNETEASY_UNINSTALL_DATA (the old name still works).
 
 = 2.0.1 =
 * Status checks from the payment wait page are limited to one every 3 seconds per order; repeated gateway notifications within 3 seconds are answered with a retry.

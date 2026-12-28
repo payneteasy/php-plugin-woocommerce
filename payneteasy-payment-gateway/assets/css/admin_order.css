@@ -3,14 +3,14 @@
 .order-status.status-void { background:#FBE4E6; color:#A13B46 }
 .order-status.status-chargeback { background:#DC3545; color:#FFF }
 
-.pne-transaction-id { display:block }
+.payneteasy-transaction-id { display:block }
 
 #payneteasy-order-actions .notice-info { background-color:#DDF }
 
 #order_data { position:relative }
 #payneteasy-order-actions { position:absolute; right:23px; bottom:12px; width:max-content; display:flex; flex-wrap:wrap; align-items:flex-end }
 #payneteasy-order-actions > p { margin:0; text-align:center }
-#payneteasy-order-actions > .pne-action ~ .pne-action { margin-left:12px }
+#payneteasy-order-actions > .payneteasy-action ~ .payneteasy-action { margin-left:12px }
 #payneteasy-order-actions .notice { position:absolute; bottom:100%; right:0; width:max-content; margin:0 0 8px; transition:opacity 3s ease-in }
 #payneteasy-capture-amount { width:80px }
-.wc-backbone-modal-main footer .inner.pne-capture-footer { justify-content:flex-end }
+.wc-backbone-modal-main footer .inner.payneteasy-capture-footer { justify-content:flex-end }
